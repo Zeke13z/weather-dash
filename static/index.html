@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Home Weather</title>
+  <meta name="theme-color" content="#0a1020">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='24' cy='24' r='11' fill='%23f6b21a'/%3E%3Cpath d='M18 50h30a10 10 0 0 0 1-19.9A14 14 0 0 0 22 26.5 11.5 11.5 0 0 0 18 50z' fill='%23e8edf5'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="/static/css/app.css">
+  <script>
+    // Set the theme before first paint (auto = by sun; refined once the station is known).
+    try { const p = localStorage.getItem("wd-theme") || "auto"; const h = new Date().getHours();
+      document.documentElement.dataset.theme = p === "auto" ? (h >= 7 && h < 18 ? "light" : "dark") : p; } catch (e) {}
+  </script>
+  <script type="importmap">
+    { "imports": { "three": "/static/vendor/three/three.module.min.js", "three/addons/": "/static/vendor/three/addons/" } }
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="24" cy="24" r="11" fill="#f6b21a"/><path d="M18 50h30a10 10 0 0 0 1-19.9A14 14 0 0 0 22 26.5 11.5 11.5 0 0 0 18 50z" fill="#e8edf5" stroke="#b9c3d3"/></svg>
+      <span id="brand-name">Weather</span>
+    </div>
+    <nav class="nav"><a href="/" class="active">Home</a><a href="/aviation">Aviation</a></nav>
+    <span id="demo" class="demo-badge" hidden>Demo data</span>
+    <div class="spacer"></div>
+    <div id="live" class="live"><span class="dot"></span><span class="txt">Connecting…</span></div>
+    <div class="seg" role="group" aria-label="Theme">
+      <button data-theme-btn="auto">Auto</button><button data-theme-btn="light">Light</button><button data-theme-btn="dark">Dark</button>
+    </div>
+  </header>
+
+  <main>
+    <div id="alerts"></div>
+
+    <section class="hero" id="hero" style="margin-top:14px">
+      <div class="bolt-flash"></div>
+      <div class="overlay">
+        <div>
+          <div class="place"><span id="place-name">Home</span><span id="obs-time" class="small" style="opacity:.75"></span></div>
+          <div class="big-temp" id="temp">--<sup>°F</sup></div>
+          <div class="cond" id="cond">--</div>
+          <div class="meta">
+            <span>Feels like <b id="feels">--</b></span>
+            <span>H <b id="hi">--</b> · L <b id="lo">--</b></span>
+            <span>Wind <b id="wind-short">--</b></span>
+          </div>
+        </div>
+        <div class="plain" id="plain"></div>
+      </div>
+      <div class="legend3d" id="legend3d"></div>
+    </section>
+
+    <section>
+      <div class="grid tiles" id="tiles"></div>
+    </section>
+
+    <section>
+      <div class="section-head">
+        <h2>Outlook</h2><span class="sub" id="fc-source"></span>
+        <div class="seg" role="group" aria-label="Outlook length">
+          <button data-days="3">3 day</button><button data-days="7" aria-pressed="true">7 day</button><button data-days="10">10 day</button>
+        </div>
+      </div>
+      <div class="days" id="days"></div>
+      <div class="card hourly" style="margin-top:14px"><h3>Next 24 hours</h3><div id="hourly"></div></div>
+    </section>
+
+    <section>
+      <div class="section-head"><h2>Other places</h2><span class="sub">Open-Meteo model data</span></div>
+      <div class="grid cities" id="cities"></div>
+    </section>
+
+    <section>
+      <div class="section-head">
+        <h2>Radar &amp; lightning</h2>
+        <div class="map-controls" style="margin-left:auto">
+          <button class="chip" data-layer="radar" aria-pressed="true">Radar</button>
+          <button class="chip" data-layer="play" aria-pressed="false">▶ Animate</button>
+          <button class="chip" data-layer="lightning" aria-pressed="true">⚡ Lightning</button>
+          <button class="chip" data-layer="alerts" aria-pressed="true">Warnings</button>
+          <button class="chip" data-layer="places" aria-pressed="true">Places</button>
+        </div>
+      </div>
+      <div id="map"></div>
+      <p class="small faint" style="margin:8px 2px 0">Your Tempest detects lightning up to ~25 mi and reports the distance only, so strikes show as range rings around the station.</p>
+    </section>
+
+    <section>
+      <div class="section-head">
+        <h2>History</h2><span class="sub" id="hist-sub"></span>
+        <div class="seg" role="group" aria-label="History range">
+          <button data-hours="24" aria-pressed="true">24 h</button><button data-hours="168">7 d</button><button data-hours="720">30 d</button><button data-hours="8760">1 yr</button>
+        </div>
+      </div>
+      <div class="grid charts">
+        <div class="card"><h3>Temperature &amp; dew point (°F)</h3><div id="ch-temp"></div></div>
+        <div class="card"><h3>Sea-level pressure (inHg)</h3><div id="ch-press"></div></div>
+        <div class="card"><h3>Wind (kt)</h3><div id="ch-wind"></div></div>
+        <div class="card"><h3>Rain (in)</h3><div id="ch-rain"></div></div>
+      </div>
+    </section>
+
+    <section>
+      <div class="section-head"><h2>Station records</h2><span class="sub" id="rec-sub"></span></div>
+      <div class="grid records" id="records"></div>
+      <div class="card" style="margin-top:14px" id="onthisday-card" hidden><h3>On this day</h3><div id="onthisday" class="small"></div></div>
+    </section>
+  </main>
+  <footer id="footer"></footer>
+
+  <script src="/static/vendor/leaflet/leaflet.js"></script>
+  <script type="module" src="/static/js/home.js"></script>
+</body>
+</html>

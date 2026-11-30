@@ -1,0 +1,140 @@
+"""Sanity checks for the meteorology and data shaping. Run: python -m pytest -q"""
+import asyncio
+import os
+import tempfile
+import time
+
+os.environ.setdefault("DB_PATH", os.path.join(tempfile.mkdtemp(), "t.db"))
+
+from app import wx  # noqa: E402
+from app.config import Settings  # noqa: E402
+from app.external import decode_metar  # noqa: E402
+
+
+def test_standard_atmosphere():
+    # Sea level, 15 C, dry air -> pressure and density altitude ~0
+    assert abs(wx.pressure_altitude_ft(1013.25)) < 1
+    assert abs(wx.density_altitude_ft(1013.25, 15.0, None)) < 30
+
+
+def test_altimeter_roundtrip():
+    stn = wx.station_pressure_from_altimeter_mb(1013.25, 180)
+    assert abs(wx.altimeter_setting_mb(stn, 180) - 1013.25) < 0.05
+    # ~1 inHg per 1000 ft near the surface
+    assert 29.2 < wx.mb_to_inhg(stn) < 29.4
+
+
+def test_hot_day_density_altitude():
+    # KDFW (607 ft), 100 F, dew point 70 F, altimeter 29.92 -> DA roughly 3,400-3,600 ft
+    stn = wx.station_pressure_from_altimeter_mb(1013.2, 607 / 3.28084)
+    da = wx.density_altitude_ft(stn, wx.f_to_c(100), wx.f_to_c(70))
+    assert 3300 < da < 3700
+
+
+def test_dewpoint_and_comfort():
+    assert abs(wx.dew_point_c(20, 50) - 9.3) < 0.2
+    assert abs(wx.heat_index_f(96, 65) - 121) < 3
+    assert abs(wx.wind_chill_f(20, 20) - 4) < 1
+
+
+def test_crosswind():
+    head, cross = wx.wind_components(270, 20, 270)
+    assert abs(head - 20) < 1e-6 and abs(cross) < 1e-6
+    head, cross = wx.wind_components(360, 10, 270)
+    assert abs(head) < 1e-6 and abs(cross - 10) < 1e-6  # from the right
+
+
+def test_flight_category():
+    assert wx.flight_category(None, 10) == "VFR"
+    assert wx.flight_category(2500, 10) == "MVFR"
+    assert wx.flight_category(800, 10) == "IFR"
+    assert wx.flight_category(3000, 0.5) == "LIFR"
+
+
+def test_decode_metar():
+    m = {"icaoId": "KDAL", "rawOb": "KDAL ...", "temp": 21, "dewp": 10, "wdir": "VRB", "wspd": 4,
+         "visib": "10+", "altim": 1016.9, "clouds": [{"cover": "FEW", "base": 5000}, {"cover": "BKN", "base": 2500}]}
+    d = decode_metar(m, 487)
+    assert d["wind_vrb"] and d["ceiling_ft"] == 2500 and d["flight_category"] == "MVFR"
+    assert abs(d["altimeter_inhg"] - 30.03) < 0.01
+
+
+def test_service_ingest_and_forecast_shaping():
+    from app.service import Service
+    s = Settings()
+    s.tempest_token = "x"
+    s.db_path = os.path.join(tempfile.mkdtemp(), "svc.db")
+    svc = Service(s)
+    now = int(time.time())
+    # WebSocket obs_st carries extra trailing fields; they must be ignored.
+    ob = [now, 1.0, 2.0, 3.5, 200, 3, 990.0, 18.0, 60, 30000, 3, 300, 0.2, 1, 12, 2, 2.6, 1, 0.5, 0, 0, 0]
+    asyncio.run(svc.handle_message({"type": "obs_st", "obs": [ob], "_source": "websocket"}))
+    asyncio.run(svc.handle_message({"type": "evt_strike", "evt": [now, 12, 3000], "_source": "websocket"}))
+    c = svc.current()
+    assert abs(c["temp_f"] - 64.4) < 0.1 and c["rain_rate_inhr"] > 0.4
+    assert c["lightning"]["last_distance_sm"] > 7
+    svc.tempest_forecast = {
+        "current_conditions": {"conditions": "Clear", "icon": "clear-night"},
+        "forecast": {"daily": [{"day_start_local": now, "conditions": "Rain Likely", "icon": "rainy",
+                                "air_temp_high": 70, "air_temp_low": 50, "precip_probability": 80,
+                                "sunrise": now, "sunset": now + 36000}],
+                     "hourly": [{"time": now, "air_temperature": 60, "conditions": "Clear", "icon": "clear-night",
+                                 "precip_probability": 0, "wind_avg": 5, "wind_direction": 180}]}}
+    f = svc.forecast()
+    assert f["source"] == "tempest" and f["daily"][0]["icon"] == "rain" and f["now"]["is_day"] == 0
+    kinds = {a["kind"] for a in svc.alerts()}
+    assert "lightning" in kinds
+
+
+def test_rate_limiter_first_minute_stays_under_cap():
+    from app.tempest import RateLimiter
+    lim = RateLimiter(90)
+    assert lim.tokens <= 5  # no full-bucket burst on top of the refill
+
+
+def test_backfill_resumes_after_restart():
+    from app.service import Service
+
+    class FakeRest:
+        def __init__(self):
+            self.calls = []
+
+        async def device_obs(self, device_id, day_offset=None):
+            self.calls.append(day_offset)
+            if day_offset == 3:
+                raise RuntimeError("boom")
+            return {"obs": []}
+
+    s = Settings()
+    s.tempest_token = "x"
+    s.backfill_days = 5
+    s.db_path = os.path.join(tempfile.mkdtemp(), "bf.db")
+    svc = Service(s)
+    svc.station.device_id = 1
+    svc.rest = FakeRest()
+    try:
+        asyncio.run(svc.backfill())
+    except RuntimeError:
+        pass
+    assert svc.rest.calls == [5, 4, 3, 2, 1, 0]
+    svc.rest = FakeRest()
+    try:
+        asyncio.run(svc.backfill())
+    except RuntimeError:
+        pass
+    # Completed days are skipped; the failed day and today/yesterday are retried.
+    assert svc.rest.calls == [3, 1, 0]
+
+
+def test_udp_from_other_device_ignored():
+    from app.service import Service
+    s = Settings()
+    s.tempest_token = "x"
+    s.db_path = os.path.join(tempfile.mkdtemp(), "udp.db")
+    svc = Service(s)
+    svc.station.serial = "ST-0001"
+    ob = [int(time.time()), 1, 2, 3, 200, 3, 990, 18, 60, 0, 0, 0, 0, 0, 0, 0, 2.6, 1]
+    asyncio.run(svc.handle_message({"type": "obs_st", "serial_number": "ST-9999", "obs": [ob], "_source": "udp"}))
+    assert svc.last_obs is None
+    asyncio.run(svc.handle_message({"type": "obs_st", "serial_number": "ST-0001", "obs": [ob], "_source": "udp"}))
+    assert svc.last_obs is not None

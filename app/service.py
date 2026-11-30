@@ -1,0 +1,641 @@
+"""The app's live state and the background tasks that keep it fresh."""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from datetime import datetime, timedelta
+from typing import Any, Optional
+from zoneinfo import ZoneInfo
+
+import httpx
+
+from . import wx
+from .config import KNOWN_AIRPORTS, Airport, Settings
+from .db import History
+from .external import External, decode_metar
+from .tempest import RateLimiter, TempestRest, udp_listener, websocket_loop
+
+log = logging.getLogger("service")
+
+# Tempest better_forecast icon names -> the dashboard's icon set.
+TEMPEST_ICONS = {
+    "clear-day": "clear", "clear-night": "clear", "cloudy": "cloudy", "foggy": "fog",
+    "partly-cloudy-day": "partly-cloudy", "partly-cloudy-night": "partly-cloudy",
+    "possibly-rainy-day": "rain", "possibly-rainy-night": "rain", "rainy": "rain",
+    "possibly-sleet-day": "sleet", "possibly-sleet-night": "sleet", "sleet": "sleet",
+    "possibly-snow-day": "snow", "possibly-snow-night": "snow", "snow": "snow",
+    "possibly-thunderstorm-day": "thunderstorm", "possibly-thunderstorm-night": "thunderstorm",
+    "thunderstorm": "thunderstorm", "windy": "windy",
+}
+
+
+class Station:
+    def __init__(self, s: Settings):
+        self.name = s.home_name
+        self.station_id: Optional[int] = int(s.station_id) if s.station_id.isdigit() else None
+        self.device_id: Optional[int] = None
+        self.serial: Optional[str] = None
+        self.lat = s.home_lat
+        self.lon = s.home_lon
+        self.elev_m = s.home_elev_m
+        self.timezone = s.timezone
+
+    def as_dict(self) -> dict:
+        return {"name": self.name, "station_id": self.station_id, "device_id": self.device_id,
+                "lat": self.lat, "lon": self.lon, "elev_m": self.elev_m,
+                "elev_ft": wx.m_to_ft(self.elev_m), "timezone": self.timezone}
+
+
+class Service:
+    def __init__(self, settings: Settings):
+        self.s = settings
+        self.station = Station(settings)
+        db_path = settings.db_path
+        if settings.is_demo and db_path.endswith(".db"):
+            db_path = db_path[:-3] + ".demo.db"
+        self.db = History(db_path, settings.timezone, settings.home_elev_m)
+        self._cache: dict[str, tuple[Any, Any]] = {}
+        self.client = httpx.AsyncClient(follow_redirects=True)
+        self.limiter = RateLimiter(settings.rest_budget_per_min)
+        self.rest = TempestRest(settings.tempest_token, self.limiter, self.client) if settings.tempest_token else None
+        self.ext = External(self.client, settings.user_agent)
+
+        self.last_obs: Optional[list] = None
+        self.last_obs_source = ""
+        self.last_obs_at = 0.0
+        self.rapid: Optional[dict] = None
+        self.ws_status = "off"
+        self.udp_active = False
+        self.last_udp_at = 0.0
+        self.tempest_forecast: Optional[dict] = None
+        self.home_model: Optional[dict] = None
+        self.places: list[dict] = []
+        self.airports: list[dict] = []
+        self.sounding: Optional[dict] = None
+        self.nws_alerts: list[dict] = []
+        self.errors: dict[str, str] = {}
+        self.updated: dict[str, float] = {}
+        self.subscribers: set[asyncio.Queue] = set()
+        self.tasks: list[asyncio.Task] = []
+
+    # ---- pub/sub for Server-Sent Events -------------------------------------
+
+    def subscribe(self) -> asyncio.Queue:
+        q: asyncio.Queue = asyncio.Queue(maxsize=200)
+        self.subscribers.add(q)
+        return q
+
+    def unsubscribe(self, q: asyncio.Queue) -> None:
+        self.subscribers.discard(q)
+
+    def publish(self, event: str, data: Any) -> None:
+        payload = json.dumps(data, default=str)
+        for q in list(self.subscribers):
+            try:
+                q.put_nowait((event, payload))
+            except asyncio.QueueFull:
+                pass
+
+    # ---- lifecycle ----------------------------------------------------------
+
+    async def start(self) -> None:
+        if self.s.is_demo:
+            from .mock import MockStation
+            log.warning("No TEMPEST_TOKEN set: running in DEMO mode with simulated station data.")
+            self.mock = MockStation(self)
+            await self.mock.seed_history(days=min(self.s.backfill_days, 30))
+            self.tasks.append(asyncio.create_task(self.mock.run()))
+        else:
+            self.tasks.append(asyncio.create_task(self._tempest_boot()))
+        self.udp = None
+        if self.s.use_udp and not self.s.is_demo:
+            self.udp = await udp_listener(self.s.udp_port, self.handle_message)
+        self.tasks.append(asyncio.create_task(self._loop(self.poll_models, self.s.openmeteo_poll_seconds, "open-meteo")))
+        self.tasks.append(asyncio.create_task(self._loop(self.poll_aviation, self.s.metar_poll_seconds, "aviation")))
+        self.tasks.append(asyncio.create_task(self._loop(self.poll_nws, self.s.nws_alerts_poll_seconds, "nws")))
+        self.tasks.append(asyncio.create_task(self._loop(self.tick, 30, "tick")))
+
+    async def _tempest_boot(self) -> None:
+        """Find the station (retrying until the API is reachable), then start feeds."""
+        delay = 10
+        while True:
+            try:
+                await self.discover()
+                self.errors.pop("discover", None)
+                break
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                msg = str(exc).replace(self.s.tempest_token, "***")
+                self.errors["discover"] = msg
+                log.warning("Could not reach Tempest to find the station (%s); retrying in %ss", msg, delay)
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 300)
+        if self.s.use_websocket and self.station.device_id:
+            self.ws_status = "connecting"
+            self.tasks.append(asyncio.create_task(websocket_loop(
+                self.s.tempest_token, self.station.device_id, self.handle_message, self._ws_status)))
+        self.tasks.append(asyncio.create_task(self._loop(self.poll_obs, self.s.obs_poll_seconds, "obs")))
+        self.tasks.append(asyncio.create_task(self._loop(self.poll_forecast, self.s.forecast_poll_seconds, "forecast")))
+        self.tasks.append(asyncio.create_task(self._safe(self.backfill(), "backfill")))
+        # Station coordinates may have changed from the defaults; refresh models now.
+        await self._safe(self.poll_models(), "open-meteo")
+        await self._safe(self.poll_nws(), "nws")
+
+    async def stop(self) -> None:
+        for t in self.tasks:
+            t.cancel()
+        await asyncio.gather(*self.tasks, return_exceptions=True)
+        if self.udp:
+            self.udp.close()
+        await self.client.aclose()
+        self.db.conn.close()
+
+    def _ws_status(self, status: str) -> None:
+        self.ws_status = status
+
+    async def _safe(self, coro, name: str) -> bool:
+        try:
+            await coro
+            self.errors.pop(name, None)
+            return True
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            msg = str(exc).replace(self.s.tempest_token, "***") if self.s.tempest_token else str(exc)
+            self.errors[name] = msg
+            log.warning("%s failed: %s", name, msg)
+            return False
+
+    async def _loop(self, fn, every: int, name: str) -> None:
+        while True:
+            if await self._safe(fn(), name):
+                self.updated[name] = time.time()
+            await asyncio.sleep(max(5, every))
+
+    # ---- Tempest ------------------------------------------------------------
+
+    async def discover(self) -> None:
+        data = await self.rest.stations()
+        stations = data.get("stations") or []
+        if not stations:
+            raise RuntimeError("Token is valid but no stations were returned")
+        chosen = next((st for st in stations if st.get("station_id") == self.station.station_id), stations[0])
+        st = self.station
+        st.station_id = chosen["station_id"]
+        st.name = self.s.home_name if self.s.home_name != "Home" else chosen.get("public_name") or chosen.get("name") or "Home"
+        st.lat = chosen.get("latitude", st.lat)
+        st.lon = chosen.get("longitude", st.lon)
+        st.timezone = chosen.get("timezone") or st.timezone
+        st.elev_m = (chosen.get("station_meta") or {}).get("elevation", st.elev_m)
+        for dev in chosen.get("devices", []):
+            if dev.get("device_type") == "ST":
+                st.device_id = dev["device_id"]
+                st.serial = dev.get("serial_number")
+        if not st.device_id:
+            log.warning("Station %s has no Tempest (ST) device; only the forecast will work", st.station_id)
+        self.db.set_location(st.timezone, st.elev_m)
+        log.info("Using station %s (%s), device %s", st.station_id, st.name, st.device_id)
+
+    async def backfill(self) -> None:
+        """Fill history: the last BACKFILL_DAYS on first run, then any gap since
+        the app last ran. One REST call per day, paced by the shared limiter."""
+        if not self.station.device_id:
+            return
+        # Days already fetched completely are remembered, so a restart (or a day
+        # that failed) resumes where it left off instead of being skipped forever.
+        done = set(json.loads(self.db.get_meta("backfill_done") or "[]"))
+        tz = self._tz()
+        today = datetime.now(tz).date()
+        failed = 0
+        for offset in range(self.s.backfill_days, -1, -1):
+            day = (today - timedelta(days=offset)).isoformat()
+            # Today and yesterday are always refetched to close gaps from downtime.
+            if day in done and offset > 1:
+                continue
+            try:
+                data = await self.rest.device_obs(self.station.device_id, day_offset=offset)
+            except Exception as exc:  # noqa: BLE001
+                failed += 1
+                log.warning("Backfill %s failed: %s", day, str(exc).replace(self.s.tempest_token, "***"))
+                continue
+            added = self.db.add_obs(data.get("obs") or [])
+            if added:
+                log.info("Backfilled %s observations for %s", added, day)
+            if offset > 1:
+                done.add(day)
+                self.db.set_meta("backfill_done", json.dumps(sorted(done)))
+        self._cache.pop("records", None)
+        if failed:
+            raise RuntimeError(f"{failed} day(s) failed to backfill; they will be retried on next start")
+
+    async def poll_obs(self) -> None:
+        """REST fallback. Tempest makes one full observation per minute, so polling
+        faster than that returns the same record; when the WebSocket or UDP feed
+        is live we skip the call entirely and save the budget."""
+        if not self.station.device_id:
+            return
+        if self.last_obs and time.time() - self.last_obs[0] < 150:
+            return
+        data = await self.rest.device_obs(self.station.device_id)
+        obs = data.get("obs") or []
+        if obs:
+            await self.ingest_obs(obs[-1], "rest")
+
+    async def poll_forecast(self) -> None:
+        self.tempest_forecast = await self.rest.better_forecast(self.station.station_id)
+        self.publish("forecast", self.forecast())
+
+    async def handle_message(self, msg: dict) -> None:
+        kind = msg.get("type")
+        source = msg.get("_source", "")
+        if source == "udp":
+            # Only trust packets from our own device (other hubs may share the LAN),
+            # and only once discovery has set the station's time zone and elevation.
+            sn = msg.get("serial_number")
+            if not self.station.serial or (sn and sn != self.station.serial):
+                return
+            self.udp_active = True
+            self.last_udp_at = time.time()
+        if kind == "obs_st":
+            for ob in msg.get("obs") or []:
+                await self.ingest_obs(ob, source)
+        elif kind == "rapid_wind":
+            ob = msg.get("ob") or []
+            if len(ob) >= 3:
+                self.rapid = {"ts": ob[0], "wind_kt": wx.ms_to_kt(ob[1]), "wind_dir": ob[2], "source": source}
+                self.publish("wind", self.rapid)
+        elif kind == "evt_strike":
+            evt = msg.get("evt") or []
+            if len(evt) >= 3:
+                self.db.add_strike(int(evt[0]), evt[1], evt[2])
+                self.publish("strike", {"ts": evt[0], "distance_sm": wx.km_to_sm(evt[1]), "energy": evt[2]})
+        elif kind == "evt_precip":
+            self.publish("precip_start", {"ts": (msg.get("evt") or [time.time()])[0]})
+
+    async def ingest_obs(self, ob: list, source: str) -> None:
+        if not ob:
+            return
+        self.db.add_obs([ob])
+        if self.last_obs is None or ob[0] > self.last_obs[0]:
+            self.last_obs = list(ob)
+            self.last_obs_source = source
+            self.last_obs_at = time.time()
+            self.publish("current", self.current())
+
+    async def tick(self) -> None:
+        """Periodic housekeeping: re-evaluate alerts so they expire on time."""
+        self.publish("alerts", self.alerts())
+
+    # ---- third party --------------------------------------------------------
+
+    def airport_defs(self) -> list[Airport]:
+        out = []
+        for icao in self.s.airports:
+            out.append(KNOWN_AIRPORTS.get(icao) or Airport(icao, icao, 0, 0, 0, []))
+        return out
+
+    async def poll_models(self) -> None:
+        coords = [(self.station.lat, self.station.lon)]
+        coords += [(c.lat, c.lon) for c in self.s.cities]
+        coords += [(a.lat, a.lon) for a in self.airport_defs() if a.lat]
+        results = await self.ext.places(coords)
+        if results:
+            self.home_model = results[0]
+            n = len(self.s.cities)
+            self.places = [{"name": c.name, **r} for c, r in zip(self.s.cities, results[1:1 + n])]
+            self._airport_models = {a.icao: r for a, r in zip([a for a in self.airport_defs() if a.lat], results[1 + n:])}
+        try:
+            self.sounding = await self.ext.sounding(self.station.lat, self.station.lon)
+            self.errors.pop("sounding", None)
+        except Exception as exc:  # noqa: BLE001
+            self.errors["sounding"] = str(exc)
+        self.publish("places", self.places)
+
+    async def poll_aviation(self) -> None:
+        ids = self.s.airports
+        try:
+            metars = await self.ext.metars(ids)
+            self.errors.pop("metar", None)
+        except Exception as exc:  # noqa: BLE001
+            self.errors["metar"] = str(exc)
+            return  # keep the last good METARs rather than blanking every airport
+        try:
+            tafs = await self.ext.tafs(ids)
+            self.errors.pop("taf", None)
+            self._tafs = tafs
+        except Exception as exc:  # noqa: BLE001
+            self.errors["taf"] = str(exc)
+            tafs = getattr(self, "_tafs", {})
+        if not metars and self.s.is_demo and self.airports:
+            return  # keep the simulated METARs when offline in demo mode
+        models = getattr(self, "_airport_models", {})
+        out = []
+        for a in self.airport_defs():
+            history = metars.get(a.icao, [])
+            if history and not a.lat:
+                # Airport not in the built-in list: take position/elevation from the METAR.
+                m0 = history[0]
+                try:
+                    a = Airport(a.icao, m0.get("name") or a.icao, float(m0.get("lat") or 0),
+                                float(m0.get("lon") or 0), float(m0.get("elev") or 0) * 3.28084, [])
+                except (TypeError, ValueError):
+                    pass
+            decoded = decode_metar(history[0], a.elev_ft) if history else None
+            runways = []
+            if decoded and decoded["wind_dir"] is not None and decoded["wind_kt"] is not None:
+                runways = self._runway_winds(a, decoded)
+            taf = tafs.get(a.icao)
+            out.append({
+                "icao": a.icao, "name": (decoded or {}).get("name") or a.name, "lat": a.lat, "lon": a.lon,
+                "elev_ft": a.elev_ft, "metar": decoded,
+                "metar_history": [m.get("rawOb") for m in history[:6]],
+                "taf": taf.get("rawTAF") if taf else None,
+                "runways": runways,
+                "model": (models.get(a.icao) or {}).get("current"),
+                "model_hourly": (models.get(a.icao) or {}).get("hourly", [])[:12],
+            })
+        self.airports = out
+        self.publish("airports", out)
+
+    def _runway_winds(self, a: Airport, m: dict) -> list[dict]:
+        rows = []
+        for pair in a.runways:
+            for end in pair.split("/"):
+                mag = wx.runway_heading(end)
+                true = (mag + self.s.mag_declination) % 360
+                head, cross = wx.wind_components(m["wind_dir"], m["wind_kt"], true)
+                gust_cross = None
+                if m.get("gust_kt"):
+                    _, gust_cross = wx.wind_components(m["wind_dir"], m["gust_kt"], true)
+                rows.append({"runway": end, "heading_mag": mag, "headwind_kt": head,
+                             "crosswind_kt": cross, "gust_crosswind_kt": gust_cross})
+        rows.sort(key=lambda r: -r["headwind_kt"])
+        return rows
+
+    async def poll_nws(self) -> None:
+        self.nws_alerts = await self.ext.nws_alerts(self.station.lat, self.station.lon)
+        self.publish("alerts", self.alerts())
+
+    # ---- views --------------------------------------------------------------
+
+    def _tz(self) -> ZoneInfo:
+        return ZoneInfo(self.station.timezone)
+
+    def current(self) -> Optional[dict]:
+        """Memoized per observation (and per 30 s so 'age' fields stay fresh);
+        it's called by forecast(), alerts() and every API request."""
+        if not self.last_obs:
+            return None
+        key = (self.last_obs[0], int(time.time() // 30), self.rapid and self.rapid.get("ts"))
+        hit = self._cache.get("current")
+        if hit and hit[0] == key:
+            return hit[1]
+        val = self._current()
+        self._cache["current"] = (key, val)
+        return val
+
+    def records(self, compute) -> Any:
+        """Records scan all history, so cache them for 10 minutes."""
+        hit = self._cache.get("records")
+        if hit and time.time() - hit[0] < 600:
+            return hit[1]
+        val = compute()
+        self._cache["records"] = (time.time(), val)
+        return val
+
+    def _current(self) -> Optional[dict]:
+        ob = self.last_obs
+
+        def g(i):
+            return ob[i] if len(ob) > i else None
+
+        ts = int(ob[0])
+        t_c, rh, stn = g(7), g(8), g(6)
+        td_c = wx.dew_point_c(t_c, rh)
+        t_f, td_f = wx.c_to_f(t_c), wx.c_to_f(td_c)
+        wind_kt, gust_kt, lull_kt = wx.ms_to_kt(g(2)), wx.ms_to_kt(g(3)), wx.ms_to_kt(g(1))
+        elev = self.station.elev_m
+        altim = wx.altimeter_setting_mb(stn, elev)
+        slp = wx.sea_level_pressure_mb(stn, elev, t_c)
+        interval = g(17) or 1
+        rain_rate = (wx.mm_to_in(g(12) or 0) or 0) * 60 / max(1, interval)
+        tz = self._tz()
+        now_local = datetime.fromtimestamp(ts, tz)
+        today = now_local.strftime("%Y-%m-%d")
+        yesterday = (now_local - timedelta(days=1)).strftime("%Y-%m-%d")
+        hi = lo = gust_today = None
+        stats = self.db.conn.execute(
+            "SELECT MAX(temp_c) hi, MIN(temp_c) lo, MAX(wind_gust) g FROM obs WHERE local_date=?",
+            (today,)).fetchone()
+        if stats:
+            hi, lo, gust_today = wx.c_to_f(stats["hi"]), wx.c_to_f(stats["lo"]), wx.ms_to_kt(stats["g"])
+
+        trend = {}
+        for hours in (1, 3, 6, 12, 24):
+            past = self.db.value_near("station_mb", ts - hours * 3600)
+            trend[f"d{hours}h_inhg"] = None if past is None or stn is None else wx.mb_to_inhg(stn - past)
+        temp_trend_1h = None
+        past_t = self.db.value_near("temp_c", ts - 3600)
+        if past_t is not None and t_c is not None:
+            temp_trend_1h = (t_c - past_t) * 9 / 5
+
+        strikes_3h = self.db.strikes_since(ts - 3 * 3600)
+        last_strike = strikes_3h[-1] if strikes_3h else None
+        strike_1h = sum(1 for s in strikes_3h if s["ts"] >= ts - 3600)
+        # Counts from obs records too (covers REST-only operation where events are not seen).
+        cnt = self.db.conn.execute(
+            "SELECT COALESCE(SUM(strike_count),0) c FROM obs WHERE ts >= ?", (ts - 3600,)).fetchone()["c"]
+        cnt3 = self.db.conn.execute(
+            "SELECT COALESCE(SUM(strike_count),0) c FROM obs WHERE ts >= ?", (ts - 10800,)).fetchone()["c"]
+        last_obs_strike = self.db.conn.execute(
+            "SELECT ts, strike_dist_km FROM obs WHERE strike_count > 0 ORDER BY ts DESC LIMIT 1").fetchone()
+        if not last_strike and last_obs_strike:
+            last_strike = {"ts": last_obs_strike["ts"], "distance_km": last_obs_strike["strike_dist_km"]}
+
+        bf = wx.beaufort(wind_kt)
+        rapid = self.rapid if self.rapid and time.time() - self.rapid["ts"] < 60 else None
+        return {
+            "ts": ts, "source": self.last_obs_source,
+            "temp_f": t_f, "dew_f": td_f, "rh": rh,
+            "spread_f": None if t_f is None or td_f is None else t_f - td_f,
+            "feels_f": wx.feels_like_f(t_f, rh, wind_kt),
+            "heat_index_f": wx.heat_index_f(t_f, rh),
+            "wind_chill_f": wx.wind_chill_f(t_f, (wind_kt or 0) * 1.150779),
+            "wet_bulb_f": wx.c_to_f(wx.wet_bulb_c(t_c, rh)),
+            "temp_trend_1h_f": temp_trend_1h,
+            "high_today_f": hi, "low_today_f": lo, "gust_today_kt": gust_today,
+            "wind_kt": wind_kt, "wind_lull_kt": lull_kt, "gust_kt": gust_kt,
+            "wind_dir": g(4), "wind_cardinal": wx.cardinal(g(4)),
+            "beaufort": bf[0], "beaufort_text": bf[1], "rapid": rapid,
+            "station_inhg": wx.mb_to_inhg(stn), "altimeter_inhg": wx.mb_to_inhg(altim),
+            "slp_inhg": wx.mb_to_inhg(slp), "slp_mb": slp,
+            "pressure_trend": {**trend, "label": wx.pressure_tendency_label(trend.get("d3h_inhg"))},
+            "pressure_alt_ft": wx.pressure_altitude_ft(stn),
+            "density_alt_ft": wx.density_altitude_ft(stn, t_c, td_c),
+            "cloud_base_ft": wx.lcl_ft_agl(t_c, td_c),
+            "air_density": wx.air_density(stn, t_c) if stn and t_c is not None else None,
+            "rain_rate_inhr": rain_rate, "rain_intensity": wx.rain_intensity(rain_rate),
+            "precip_type": wx.precip_type_name(g(13)),
+            "rain_today_in": wx.mm_to_in(self.db.rain_for_date(today)),
+            "rain_yesterday_in": wx.mm_to_in(self.db.rain_for_date(yesterday)),
+            "rain_last_hr_in": wx.mm_to_in(self.db.rain_since(ts - 3600)),
+            "uv": g(10), "solar_wm2": g(11), "lux": g(9),
+            "lightning": {
+                "count_1h": max(cnt, strike_1h), "count_3h": max(cnt3, len(strikes_3h)),
+                "last_ts": last_strike["ts"] if last_strike else None,
+                "last_distance_sm": wx.km_to_sm(last_strike["distance_km"]) if last_strike else None,
+            },
+            "battery_v": g(16),
+        }
+
+    def forecast(self) -> dict:
+        """10-day daily + hourly, Tempest's own forecast first, Open-Meteo filling gaps."""
+        model = self.home_model or {}
+        model_days = {d["date"]: d for d in model.get("daily", [])}
+        days: list[dict] = []
+        hours: list[dict] = []
+        summary_now = None
+        source = "open-meteo"
+        tf = self.tempest_forecast
+        if tf and tf.get("forecast"):
+            source = "tempest"
+            tz = self._tz()
+            for d in tf["forecast"].get("daily", []):
+                date = datetime.fromtimestamp(d["day_start_local"], tz).strftime("%Y-%m-%d")
+                m = model_days.get(date, {})
+                days.append({
+                    "date": date, "text": d.get("conditions"),
+                    "icon": TEMPEST_ICONS.get(d.get("icon", ""), "cloudy"),
+                    "high_f": d.get("air_temp_high"), "low_f": d.get("air_temp_low"),
+                    "precip_prob": d.get("precip_probability"), "precip_type": d.get("precip_type"),
+                    "precip_in": m.get("precip_in"),
+                    "wind_kt": m.get("wind_kt"), "gust_kt": m.get("gust_kt"), "wind_dir": m.get("wind_dir"),
+                    "uv": m.get("uv"),
+                    "sunrise": datetime.fromtimestamp(d["sunrise"], tz).isoformat() if d.get("sunrise") else m.get("sunrise"),
+                    "sunset": datetime.fromtimestamp(d["sunset"], tz).isoformat() if d.get("sunset") else m.get("sunset"),
+                    "source": "tempest",
+                })
+            for h in tf["forecast"].get("hourly", [])[:48]:
+                hours.append({
+                    "time": datetime.fromtimestamp(h["time"], tz).isoformat(),
+                    "temp_f": h.get("air_temperature"), "feels_f": h.get("feels_like"),
+                    "precip_prob": h.get("precip_probability"), "precip_in": h.get("precip"),
+                    "text": h.get("conditions"), "icon": TEMPEST_ICONS.get(h.get("icon", ""), "cloudy"),
+                    "wind_kt": h.get("wind_avg"), "gust_kt": h.get("wind_gust"),
+                    "wind_dir": h.get("wind_direction"), "rh": h.get("relative_humidity"),
+                    "is_day": 0 if "night" in (h.get("icon") or "") else 1,
+                })
+            cc = tf.get("current_conditions") or {}
+            summary_now = {"text": cc.get("conditions"), "icon": TEMPEST_ICONS.get(cc.get("icon", ""), "cloudy"),
+                           "is_day": 0 if "night" in (cc.get("icon") or "") else 1}
+        have = {d["date"] for d in days}
+        for d in model.get("daily", []):
+            if d["date"] not in have and len(days) < 10:
+                days.append({**d, "source": "open-meteo"})
+        days.sort(key=lambda d: d["date"])
+        if not hours:
+            hours = model.get("hourly", [])
+        if summary_now is None and model.get("current"):
+            c = model["current"]
+            summary_now = {"text": c.get("text"), "icon": c.get("icon"), "is_day": c.get("is_day")}
+        return {"source": source, "now": summary_now, "daily": days[:10], "hourly": hours[:48],
+                "model_now": model.get("current"), "plain": self.plain_summary(days, hours)}
+
+    def plain_summary(self, days: list[dict], hours: list[dict]) -> list[str]:
+        """A few sentences in everyday language for the front page."""
+        lines: list[str] = []
+        cur = self.current()
+        if cur and cur.get("temp_f") is not None:
+            t = cur["temp_f"]
+            feel = ("hot" if t >= 90 else "warm" if t >= 78 else "pleasant" if t >= 62
+                    else "cool" if t >= 48 else "cold" if t >= 32 else "freezing")
+            wind = cur.get("wind_kt") or 0
+            windy = " and windy" if wind >= 17 else " and breezy" if wind >= 10 else ""
+            lines.append(f"It's {feel}{windy} outside right now.")
+        if days:
+            today = days[0]
+            if today.get("high_f") is not None and today.get("low_f") is not None:
+                lines.append(f"Today: {today.get('text') or ''}, high {round(today['high_f'])}°, low {round(today['low_f'])}°.".replace(": ,", ":"))
+        wet = [d for d in days[1:4] if (d.get("precip_prob") or 0) >= 50]
+        if wet:
+            d = wet[0]
+            name = datetime.fromisoformat(d["date"]).strftime("%A")
+            lines.append(f"Rain likely {name} ({round(d['precip_prob'])}% chance).")
+        cold = [d for d in days[:3] if d.get("low_f") is not None and d["low_f"] <= 34]
+        if cold:
+            name = datetime.fromisoformat(cold[0]["date"]).strftime("%A")
+            lines.append(f"Near or below freezing {name} night. Cover plants and bring pets in.")
+        hot = [d for d in days[:3] if d.get("high_f") is not None and d["high_f"] >= 100]
+        if hot:
+            lines.append("Triple-digit heat ahead. Stay hydrated.")
+        if days and len(days) >= 7:
+            highs = [d["high_f"] for d in days[:7] if d.get("high_f") is not None]
+            if highs:
+                lines.append(f"This week ranges from {round(min(highs))}° to {round(max(highs))}° for highs.")
+        return lines
+
+    def alerts(self) -> list[dict]:
+        s = self.s
+        out: list[dict] = []
+        now = time.time()
+        cur = self.current()
+        # Lightning: any strike within range during the window.
+        window_start = int(now - s.alert_lightning_minutes * 60)
+        def near(km):
+            return km is not None and wx.km_to_sm(km) <= s.alert_lightning_sm
+
+        strikes = [{**x, "n": 1} for x in self.db.strikes_since(window_start) if near(x["distance_km"])]
+        if not strikes:
+            rows = self.db.conn.execute(
+                "SELECT ts, strike_dist_km, strike_count FROM obs WHERE ts >= ? AND strike_count > 0",
+                (window_start,)).fetchall()
+            strikes = [{"ts": r["ts"], "distance_km": r["strike_dist_km"], "n": r["strike_count"]} for r in rows
+                       if near(r["strike_dist_km"])]
+        if strikes:
+            closest = min(wx.km_to_sm(x["distance_km"]) for x in strikes)
+            total = sum(x["n"] for x in strikes)
+            out.append({"id": "lightning", "event": "Lightning nearby", "severity": "Severe", "kind": "lightning",
+                        "headline": f"{total} strike(s) within {s.alert_lightning_sm:g} SM in the last "
+                                    f"{s.alert_lightning_minutes} min. Closest {closest:.0f} SM.",
+                        "source": "Tempest"})
+        if cur and cur.get("temp_f") is not None and cur["temp_f"] <= s.alert_freeze_f:
+            out.append({"id": "freeze-now", "event": "Freezing now", "severity": "Moderate", "kind": "freeze",
+                        "headline": f"It's {cur['temp_f']:.0f}°F at the station.", "source": "Tempest"})
+        else:
+            fc = self.forecast()
+            cold = [d for d in fc["daily"][:2] if d.get("low_f") is not None and d["low_f"] <= s.alert_freeze_f]
+            if cold:
+                d = cold[0]
+                day = datetime.fromisoformat(d["date"]).strftime("%A")
+                out.append({"id": "freeze-fc", "event": "Freeze expected", "severity": "Moderate", "kind": "freeze",
+                            "headline": f"Low near {d['low_f']:.0f}°F forecast {day}.", "source": "Forecast"})
+        recent_gust = self.db.conn.execute(
+            "SELECT MAX(wind_gust) g, MAX(wind_avg) w FROM obs WHERE ts >= ?", (int(now - 900),)).fetchone()
+        g_kt = wx.ms_to_kt(recent_gust["g"]) if recent_gust and recent_gust["g"] is not None else 0
+        w_kt = wx.ms_to_kt(recent_gust["w"]) if recent_gust and recent_gust["w"] is not None else 0
+        if g_kt >= s.alert_gust_kt or w_kt >= s.alert_sustained_kt:
+            out.append({"id": "wind", "event": "High wind", "severity": "Moderate", "kind": "wind",
+                        "headline": f"Gusts to {g_kt:.0f} kt, sustained {w_kt:.0f} kt in the last 15 min.",
+                        "source": "Tempest"})
+        for a in self.nws_alerts:
+            out.append({**{k: v for k, v in a.items() if k != "geometry"}, "kind": "nws"})
+        return out
+
+    def status(self) -> dict:
+        return {
+            "demo": self.s.is_demo,
+            "station": self.station.as_dict(),
+            "websocket": self.ws_status if not self.s.is_demo else "demo",
+            "udp": "receiving" if time.time() - self.last_udp_at < 120 else ("listening" if self.s.use_udp else "off"),
+            "last_obs_source": self.last_obs_source,
+            "last_obs_age_s": int(time.time() - self.last_obs_at) if self.last_obs_at else None,
+            "rest_calls_last_min": self.limiter.last_minute(),
+            "rest_budget_per_min": self.s.rest_budget_per_min,
+            "history_rows": self.db.count(),
+            "history_since": self.db.first_ts(),
+            "errors": self.errors,
+            "updated": self.updated,
+        }

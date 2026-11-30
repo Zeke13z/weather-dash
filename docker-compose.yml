@@ -1,0 +1,19 @@
+# docker compose up -d --build
+# Put TEMPEST_TOKEN (and any other settings) in a .env file next to this file.
+services:
+  weather-dash:
+    build: .
+    image: weather-dash:local
+    container_name: weather-dash
+    restart: unless-stopped
+    # Host networking lets the container hear the Tempest hub's UDP broadcasts
+    # on port 50222. The dashboard is then on http://<server-ip>:${PORT:-8080}
+    network_mode: host
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - DB_PATH=/data/weather.db
+    volumes:
+      # On Unraid this is usually /mnt/user/appdata/weather-dash
+      - ${DATA_DIR:-./data}:/data

@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aviation Weather</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='24' cy='24' r='11' fill='%23f6b21a'/%3E%3Cpath d='M18 50h30a10 10 0 0 0 1-19.9A14 14 0 0 0 22 26.5 11.5 11.5 0 0 0 18 50z' fill='%23e8edf5'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/css/app.css">
+  <script>
+    try { const p = localStorage.getItem("wd-theme") || "auto"; const h = new Date().getHours();
+      document.documentElement.dataset.theme = p === "auto" ? (h >= 7 && h < 18 ? "light" : "dark") : p; } catch (e) {}
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="24" cy="24" r="11" fill="#f6b21a"/><path d="M18 50h30a10 10 0 0 0 1-19.9A14 14 0 0 0 22 26.5 11.5 11.5 0 0 0 18 50z" fill="#e8edf5" stroke="#b9c3d3"/></svg>
+      <span id="brand-name">Weather</span>
+    </div>
+    <nav class="nav"><a href="/">Home</a><a href="/aviation" class="active">Aviation</a></nav>
+    <span id="demo" class="demo-badge" hidden>Demo data</span>
+    <div class="spacer"></div>
+    <div id="live" class="live"><span class="dot"></span><span class="txt">Connecting…</span></div>
+    <div class="seg" role="group" aria-label="Theme">
+      <button data-theme-btn="auto">Auto</button><button data-theme-btn="light">Light</button><button data-theme-btn="dark">Dark</button>
+    </div>
+  </header>
+
+  <main>
+    <div id="alerts"></div>
+
+    <section>
+      <div class="section-head"><h2 id="stn-title">Home station</h2><span class="sub" id="stn-sub"></span></div>
+      <div class="grid av-top">
+        <div class="card">
+          <h3>Surface</h3>
+          <div class="kv" id="stn-kv"></div>
+          <h3 style="margin-top:18px">Pressure tendency</h3>
+          <table class="aloft" id="tendency"></table>
+        </div>
+        <div class="card windrose">
+          <div class="section-head" style="margin:0 0 6px"><h3 style="margin:0">Wind rose</h3>
+            <div class="seg" role="group" aria-label="Wind rose range"><button data-rose="6">6 h</button><button data-rose="24" aria-pressed="true">24 h</button><button data-rose="168">7 d</button><button data-rose="720">30 d</button></div></div>
+          <div id="rose"></div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <div class="section-head"><h2>Upper air</h2><span class="sub" id="ua-sub">Model sounding over the station (Open-Meteo)</span>
+        <div class="seg" role="group" aria-label="Sounding hour" id="ua-hours"></div></div>
+      <div class="grid av-row">
+        <div class="card skewt"><h3>Skew-T log-P</h3><div id="skewt"></div>
+          <p class="small faint" style="margin:6px 0 0">Orange temperature, blue dew point. Faint orange lines are dry adiabats, dashed aqua are moist adiabats, dashed blue is 0 °C.</p></div>
+        <div class="card">
+          <h3>Winds &amp; temps aloft</h3>
+          <table class="aloft" id="aloft"></table>
+          <h3 style="margin-top:18px">Convection &amp; clouds</h3>
+          <div class="kv" id="ua-kv"></div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <div class="section-head"><h2>Airports</h2><span class="sub">METAR/TAF from aviationweather.gov · runway winds use magnetic headings + declination</span></div>
+      <div class="grid airports" id="airports"></div>
+    </section>
+
+    <section>
+      <div class="section-head"><h2>Station trends</h2>
+        <div class="seg" role="group" aria-label="Trend range"><button data-th="24" aria-pressed="true">24 h</button><button data-th="72">3 d</button><button data-th="168">7 d</button></div></div>
+      <div class="grid charts">
+        <div class="card"><h3>Altimeter-equivalent pressure (inHg)</h3><div id="ch-alt"></div></div>
+        <div class="card"><h3>Density altitude (ft)</h3><div id="ch-da"></div></div>
+        <div class="card"><h3>Temperature / dew point spread (°F)</h3><div id="ch-spread"></div></div>
+        <div class="card"><h3>Wind &amp; gust (kt)</h3><div id="ch-gust"></div></div>
+      </div>
+    </section>
+  </main>
+  <footer id="footer"></footer>
+  <script type="module" src="/static/js/aviation.js"></script>
+</body>
+</html>

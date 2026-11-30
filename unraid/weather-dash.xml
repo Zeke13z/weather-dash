@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>weather-dash</Name>
+  <Repository>ghcr.io/zeke13z/weather-dash:latest</Repository>
+  <Registry>https://github.com/Zeke13z/weather-dash/pkgs/container/weather-dash</Registry>
+  <Network>host</Network>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/Zeke13z/weather-dash</Support>
+  <Project>https://github.com/Zeke13z/weather-dash</Project>
+  <Overview>Tempest weather station dashboard with 3D sky, forecast, history and aviation page.</Overview>
+  <Category>Tools:</Category>
+  <WebUI>http://[IP]:[PORT:8080]/</WebUI>
+  <Icon>https://raw.githubusercontent.com/Zeke13z/weather-dash/main/static/icon.svg</Icon>
+  <Config Name="Tempest token" Target="TEMPEST_TOKEN" Default="" Mode="" Description="Personal access token from tempestwx.com > Settings > Data Authorizations" Type="Variable" Display="always" Required="true" Mask="true"/>
+  <Config Name="Web port" Target="PORT" Default="8080" Mode="" Description="Port for the dashboard (host networking)" Type="Variable" Display="always" Required="true" Mask="false">8080</Config>
+  <Config Name="Time zone" Target="TZ" Default="America/Chicago" Mode="" Description="" Type="Variable" Display="always" Required="false" Mask="false">America/Chicago</Config>
+  <Config Name="Other cities" Target="CITIES" Default="Coppell, TX:32.9546:-97.0150" Mode="" Description="Name:lat:lon separated by ;" Type="Variable" Display="always" Required="false" Mask="false">Coppell, TX:32.9546:-97.0150</Config>
+  <Config Name="Airports" Target="AIRPORTS" Default="KF46,KDAL,KDFW" Mode="" Description="ICAO ids" Type="Variable" Display="always" Required="false" Mask="false">KF46,KDAL,KDFW</Config>
+  <Config Name="History backfill days" Target="BACKFILL_DAYS" Default="365" Mode="" Description="Days downloaded on first start" Type="Variable" Display="advanced" Required="false" Mask="false">365</Config>
+  <Config Name="Data" Target="/data" Default="/mnt/user/appdata/weather-dash" Mode="rw" Description="History database" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/weather-dash</Config>
+</Container>

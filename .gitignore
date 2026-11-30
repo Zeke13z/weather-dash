@@ -1,0 +1,15 @@
+# Secrets: never commit your Tempest token
+.env
+*.env
+!.env.example
+
+# Local history database
+data/
+*.db
+*.db-wal
+*.db-shm
+
+__pycache__/
+*.pyc
+.venv/
+.DS_Store
