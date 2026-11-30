@@ -8,7 +8,9 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from fastapi import FastAPI, Query, Request
+import hmac
+
+from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -39,7 +41,7 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")
 @app.middleware("http")
 async def no_cache_html(request: Request, call_next):
     resp = await call_next(request)
-    if request.url.path.startswith("/api/") or request.url.path in ("/", "/aviation"):
+    if request.url.path.startswith("/api/") or request.url.path in ("/", "/aviation", "/settings"):
         resp.headers["Cache-Control"] = "no-store"
     return resp
 
@@ -52,6 +54,48 @@ async def home():
 @app.get("/aviation")
 async def aviation():
     return FileResponse(STATIC / "aviation.html")
+
+
+@app.get("/settings")
+async def settings_page():
+    return FileResponse(STATIC / "settings.html")
+
+
+@app.get("/api/settings")
+async def get_settings():
+    return {
+        "fields": svc.settings_store.view(),
+        "password_required": bool(settings.settings_password),
+        "info": {
+            "token_set": bool(settings.tempest_token), "demo": settings.is_demo,
+            "station": svc.station.as_dict(), "timezone": settings.timezone,
+            "db_path": svc.db.path,
+        },
+    }
+
+
+@app.put("/api/settings")
+async def put_settings(request: Request, changes: dict = Body(...)):
+    if settings.settings_password:
+        given = request.headers.get("X-Settings-Password", "")
+        if not hmac.compare_digest(given.encode(), settings.settings_password.encode()):
+            raise HTTPException(status_code=401, detail="Wrong settings password")
+    try:
+        changed, restart = svc.settings_store.update(changes)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    if changed:
+        svc.apply_settings(changed)
+    return {"changed": sorted(changed), "restart_needed": restart, "fields": svc.settings_store.view()}
+
+
+@app.get("/api/geocode")
+async def geocode(q: str = Query(..., min_length=2, max_length=80)):
+    """City search for the Settings page (Open-Meteo geocoding, no key)."""
+    try:
+        return await svc.ext.geocode(q)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"Search unavailable: {exc}") from None
 
 
 @app.get("/api/status")

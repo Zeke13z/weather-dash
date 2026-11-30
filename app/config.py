@@ -142,6 +142,9 @@ class Settings:
     alert_gust_kt: float = field(default_factory=lambda: _float("ALERT_GUST_KT", 30))
     alert_sustained_kt: float = field(default_factory=lambda: _float("ALERT_SUSTAINED_KT", 20))
 
+    # Optional password for saving changes on the Settings page (blank = no password).
+    settings_password: str = field(default_factory=lambda: _env("SETTINGS_PASSWORD"))
+
     db_path: str = field(default_factory=lambda: _env("DB_PATH", "data/weather.db"))
     port: int = field(default_factory=lambda: _int("PORT", 8080))
 

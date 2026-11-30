@@ -277,6 +277,46 @@ table.aloft thead th { border-top: 0; color: var(--text-tertiary); font-size: 11
 
 footer { max-width: 1480px; margin: 0 auto; padding: 0 20px 30px; color: var(--text-tertiary); font-size: 12.5px; }
 
+/* ---------- settings ---------- */
+.settings { max-width: 980px; }
+.setting-list { padding: 4px 18px; }
+.setting { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 16px; padding: 14px 0; border-top: 1px solid var(--border); align-items: start; }
+.setting:first-child { border-top: 0; }
+.s-label label { font-weight: 600; }
+.s-label .small { margin-top: 2px; }
+.tag { margin-left: 8px; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px; background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
+.link { border: 0; background: none; color: var(--accent); cursor: pointer; font-size: 12.5px; margin-left: 8px; padding: 0; }
+.in { width: 100%; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text-primary); font: inherit; }
+.in:focus { outline: 2px solid color-mix(in srgb, var(--accent) 60%, transparent); outline-offset: 1px; }
+.in.short { width: 140px; }
+.in.bad { border-color: var(--critical); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.chip.on { color: var(--text-primary); cursor: default; }
+.chip button { border: 0; background: none; cursor: pointer; color: var(--text-tertiary); font-size: 15px; padding: 0 0 0 4px; line-height: 1; }
+.city-row { display: flex; gap: 10px; align-items: center; padding: 6px 0; }
+.city-row .btn { margin-left: auto; }
+.city-search { position: relative; margin-top: 6px; }
+.results { display: flex; flex-direction: column; margin-top: 4px; }
+.result { text-align: left; border: 0; background: var(--surface-2); padding: 7px 10px; border-radius: 8px; cursor: pointer; margin-top: 3px; color: var(--text-primary); }
+.result:hover { background: color-mix(in srgb, var(--accent) 14%, var(--surface-2)); }
+.btn { border: 1px solid var(--border); background: var(--surface-1); color: var(--text-primary); padding: 7px 14px; border-radius: 10px; cursor: pointer; font-weight: 600; font-size: 13.5px; }
+.btn.small { padding: 3px 10px; font-size: 12.5px; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn:disabled { opacity: .6; cursor: default; }
+.switch { position: relative; display: inline-block; width: 44px; height: 24px; }
+.switch input { opacity: 0; width: 0; height: 0; }
+.switch span { position: absolute; inset: 0; border-radius: 999px; background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--border); cursor: pointer; transition: background .2s; }
+.switch span::after { content: ""; position: absolute; left: 3px; top: 3px; width: 18px; height: 18px; border-radius: 50%; background: var(--text-secondary); transition: transform .2s, background .2s; }
+.switch input:checked + span { background: var(--accent); }
+.switch input:checked + span::after { transform: translateX(20px); background: #fff; }
+.switch input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+.savebar { position: sticky; bottom: 12px; margin-top: 20px; display: flex; gap: 10px; align-items: center; padding: 10px 14px; border-radius: 14px; background: var(--surface-1); border: 1px solid var(--border); box-shadow: var(--shadow); }
+.savebar[hidden] { display: none; }
+.savebar .in { width: 180px; }
+#info .kv b { word-break: break-word; }
+.toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--border); border-left: 4px solid var(--good); box-shadow: var(--shadow); padding: 10px 16px; border-radius: 10px; z-index: 100; }
+.toast.bad { border-left-color: var(--critical); }
+
 /* ---------- responsive ---------- */
 @media (max-width: 1100px) {
   .tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -294,6 +334,8 @@ footer { max-width: 1480px; margin: 0 auto; padding: 0 20px 30px; color: var(--t
   .days { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .charts, .airports, .cities { grid-template-columns: 1fr; }
   .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .setting { grid-template-columns: 1fr; gap: 8px; }
+  .savebar { flex-wrap: wrap; }
   #map { height: 400px; }
 }
 @media (prefers-reduced-motion: reduce) {

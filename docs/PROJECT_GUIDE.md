@@ -15,12 +15,13 @@ This is the master lookup file for anyone, human or AI, who works on this projec
 | Know where the weather data comes from | [3. Data sources](#3-data-sources) |
 | Understand the weather math | [4. Weather math](#4-weather-math) |
 | Change how the pages look | [5. Pages and design](#5-pages-and-design) |
-| Change a setting (cities, airports, alerts) | [6. Settings](#6-settings) |
+| Change a setting (cities, airports, alerts) | [6. Settings](#6-settings): use the ⚙ Settings page |
 | Run or deploy it | [7. Running and deploying](#7-running-and-deploying) |
 | Test a change | [8. Testing](#8-testing) |
 | Do a common task step by step | [9. How-to recipes](#9-how-to-recipes) |
 | Know what's unfinished or risky | [10. Known gaps and decisions](#10-known-gaps-and-decisions) |
-| See what changed and when | [11. Change log](#11-change-log) |
+| See ideas for what to build next | [11. Future ideas](#11-future-ideas) |
+| See what changed and when | [12. Change log](#12-change-log) |
 
 ---
 
@@ -32,9 +33,10 @@ Who it's for:
 - **Zeke** (the owner) has an aviation weather background and wants deep detail: pressure, density altitude, METARs, and soundings.
 - **His wife** wants simple answers: is it cold, will it rain, what's the week like.
 
-There are two pages:
+There are three pages:
 - **Home (`/`)**: a 3D picture of the current sky, today's numbers, a 3/7/10-day outlook, other cities, a radar and lightning map, history charts, and records.
 - **Aviation (`/aviation`)**: pilot-style numbers for the home station, an upper-air chart (Skew-T), and airport weather for KF46, KDAL and KDFW.
+- **Settings (`/settings`, the ⚙ link)**: change cities, airports, alert levels and refresh rates without touching files.
 
 Units everywhere: °F, knots (kt), inches of mercury (inHg), feet (ft), statute miles (SM), and inches of rain.
 
@@ -59,7 +61,8 @@ Open-Meteo, AWC, NWS ─┘        │
 
 | File | What it does | Change it when... |
 |---|---|---|
-| `config.py` | Reads every setting from environment variables or `.env`. Also lists the built-in airports and their runways. | Adding a setting or a built-in airport |
+| `config.py` | Reads every setting from environment variables or `.env` (the starting values). Also lists the built-in airports and their runways. | Adding a setting or a built-in airport |
+| `settings_store.py` | The list of settings shown on the Settings page (`FIELDS`), how each is checked, and saving edits in the database so they survive restarts. | Making a setting editable on the Settings page |
 | `service.py` | The "brain." It holds the latest data, runs the background loops (polling, WebSocket, UDP), shapes the forecast, builds the plain-English summary, and decides alerts. | Changing behavior, alerts or the summary text |
 | `tempest.py` | Talks to Tempest: the REST client with the rate limiter, the WebSocket loop, and the UDP listener. | Changing how Tempest is contacted |
 | `external.py` | Talks to Open-Meteo, aviationweather.gov and the NWS, and decodes METARs. | Adding a new outside data source |
@@ -89,6 +92,8 @@ API endpoints (all in `main.py`; all return JSON):
 | `/api/windrose?hours=N` | Wind rose percentages |
 | `/api/strikes?hours=N` | Recent lightning strikes |
 | `/api/airports`, `/api/places`, `/api/sounding`, `/api/alerts`, `/api/status` | What the names say |
+| `/api/settings` | `GET`: every editable setting with its value and default. `PUT`: save changes (sending `null` resets one to its default). |
+| `/api/geocode?q=` | City search for the Settings page (Open-Meteo geocoding) |
 | `/api/stream` | The live push stream. Event names: `current`, `wind`, `strike`, `forecast`, `alerts`, `places`, `airports` |
 | `/healthz` | Docker health check |
 
@@ -96,11 +101,12 @@ API endpoints (all in `main.py`; all return JSON):
 
 | File | What it does |
 |---|---|
-| `index.html`, `aviation.html` | The two pages: layout only |
+| `index.html`, `aviation.html`, `settings.html` | The three pages: layout only |
 | `css/app.css` | All styling. Colors are CSS variables at the top, light first, then `[data-theme="dark"]` |
 | `js/common.js` | Shared helpers: fetching, number formatting, the live stream, theme switching, sun and moon position, the alert banner |
 | `js/home.js` | Fills in the home page |
 | `js/aviation.js` | Fills in the aviation page (also does the winds-aloft interpolation) |
+| `js/settings.js` | Builds the Settings page from `/api/settings`, so new settings appear without HTML changes |
 | `js/scene.js` | The 3D sky (three.js). See [5.2](#52-the-3d-sky) |
 | `js/charts.js` | Hand-made SVG charts: line/area/bar time charts with hover, the wind rose, and the Skew-T |
 | `js/map.js` | The Leaflet map: radar, lightning rings, NWS warning shapes, place markers |
@@ -186,19 +192,30 @@ The camera faces south. Add `?at=17:15` to the page address to preview the sky a
 
 ## 6. Settings
 
-Settings are environment variables. Put them in a `.env` file, which is never committed, or in the Unraid template. The full list with comments is in `.env.example`. The most important:
+There are two places to change settings:
 
-| Setting | Default | Meaning |
-|---|---|---|
-| `TEMPEST_TOKEN` | (none) | **Required** for real data. Without it, the app runs in demo mode. |
-| `CITIES` | `Coppell, TX:32.9546:-97.0150` | Extra places, written `Name:lat:lon;Name:lat:lon` |
-| `AIRPORTS` | `KF46,KDAL,KDFW` | Airports for the aviation page |
-| `BACKFILL_DAYS` | `365` | How many past days to download on first start |
-| `ALERT_LIGHTNING_SM`, `ALERT_GUST_KT`, `ALERT_FREEZE_F` | 10, 30, 32 | Alert triggers |
-| `TZ` | `America/Chicago` | Decides where "midnight" falls for daily totals |
-| `DEMO_WEATHER` | `auto` | Demo only: `storm` or `clear` to force the weather |
+**1. The ⚙ Settings page (`/settings`): use this for everyday changes.**
+It covers other places (with a city search), airports, magnetic declination, alert levels, refresh rates, the REST budget, the history download length, and the live-feed switches.
+- Changes apply right away. Items tagged **restart** take effect the next time the container starts.
+- Edits are saved in the history database (the `meta` table, key `settings_overrides`), so they survive restarts and updates.
+- "Reset to default" goes back to the value from `.env`.
+- Optional: set `SETTINGS_PASSWORD` in `.env` to require a password before changes are saved.
 
-The real token is also stored as a GitHub Actions secret named `Tempest_token`, but the home server can't read that. It needs its own copy in `.env`.
+**2. The `.env` file (or the Unraid template): for secrets and startup-only items.**
+This sets the starting value for everything above, plus these items, which are **not** on the Settings page on purpose:
+
+| Setting | Why it's only in `.env` |
+|---|---|
+| `TEMPEST_TOKEN` | It's a secret. It must never appear on a web page. |
+| `TEMPEST_STATION_ID` | Picks the station at startup |
+| `TZ` | Decides where "midnight" falls for daily totals. Changing it mid-history would mix days. |
+| `DB_PATH`, `PORT` | Where files live and which port to use; Docker needs these before the app starts |
+| `SETTINGS_PASSWORD` | Protects the Settings page itself |
+| `DEMO_MODE`, `DEMO_WEATHER` | Testing only |
+
+The full list with comments is in `.env.example`. The real token is also stored as a GitHub Actions secret named `Tempest_token`, but the home server can't read that, so it needs its own copy in `.env`.
+
+**Rule:** any new setting a user might want to change must be added to `FIELDS` in `app/settings_store.py` so it shows on the Settings page (see the how-to below).
 
 ---
 
@@ -232,16 +249,22 @@ History is saved to `/data/weather.db` inside the container, which is the `DATA_
 ## 9. How-to recipes
 
 **Add a city to the home page**
-1. Look up its latitude and longitude.
-2. Add `;Name, ST:lat:lon` to `CITIES` in `.env`.
-3. Restart the container. No code change is needed.
+1. Open ⚙ Settings, go to "Other places", type the city name, and pick it from the list.
+2. Click "Save changes." It shows up within a few seconds.
 
 **Add an airport**
-1. Add the ICAO code to `AIRPORTS` in `.env`. Position and elevation come from its METAR automatically.
-2. Optional, for runway crosswinds: add it to `KNOWN_AIRPORTS` in `app/config.py` with its runways.
+1. Open ⚙ Settings, go to "Airports", type the ICAO code (like `KADS`), and press Enter. Then save.
+2. Position and elevation come from its METAR automatically.
+3. Optional, for runway crosswinds (code change): add it to `KNOWN_AIRPORTS` in `app/config.py` with its runways.
 
 **Change an alert threshold**
-Edit the matching `ALERT_*` setting in `.env` and restart.
+Open ⚙ Settings, go to "Alerts", change the number, and save.
+
+**Add a new user-changeable setting (code)**
+1. Add the field to the `Settings` class in `app/config.py`, with an environment variable for its default.
+2. Add an entry to `FIELDS` in `app/settings_store.py` with a label, group, type, limits, help text, and `live`.
+3. If it can apply without a restart, handle it in `Service.apply_settings()` (`app/service.py`). Anything read on every loop already updates on its own.
+4. Add it to `.env.example` and to [section 6](#6-settings). The Settings page shows it automatically.
 
 **Add a new number to the home page**
 1. If it needs math, add a function to `app/wx.py` and a test for it.
@@ -264,15 +287,39 @@ Edit the matching `ALERT_*` setting in `.env` and restart.
 - **Not yet run against the real APIs.** The first build happened in a sandbox that couldn't reach Tempest, Open-Meteo, AWC or NWS, or run Docker. Expect small fixes on the first real run.
 - **Lightning has no direction.** The Tempest sensor reports distance only, so the map draws rings, not dots.
 - **The GHCR image is private by default.** Make the package public or run `docker login ghcr.io` on Unraid before using the template.
-- **No login on the website.** It's meant for the home network only. Don't expose it to the internet without adding authentication.
+- **No login on the website.** It's meant for the home network only. The Settings page can be password-protected with `SETTINGS_PASSWORD`, but the rest is open. Don't expose it to the internet without a login in front of it (for example, Tailscale or a reverse proxy with authentication).
 - **Time zones.** Pages use the browser's time zone, which is fine at home. Viewing from another time zone shifts the labels.
-- **Ideas for later:** a lightning network feed with real strike locations, a phone home-screen app (PWA), and push notifications.
 
 ---
 
-## 11. Change log
+## 11. Future ideas
+
+Ideas that fit this project. Agents: add new ones here, and suggest them to Zeke when they're relevant. Mark one **(proposed)** once suggested, and move it to the change log once built.
+
+| Idea | What it gives | Effort |
+|---|---|---|
+| **Storm approach tracker** (proposed) | Uses the trend in Tempest's lightning distances to say "storm approaching at ~15 mph, about 20 min out" or "moving away." Uses only data we already have. | Small |
+| **Go/no-go card** (proposed) | Personal minimums (max crosswind, min ceiling, max density altitude) compared with each airport's METAR and TAF, shown as a green/yellow/red card. | Small–medium |
+| **Wall display / kiosk mode** (proposed) | A `/kiosk` page for a tablet or TV: big text, auto-cycling panels, dims at night. Good for the kitchen. | Medium |
+| **Phone app + push alerts** (proposed) | Install to the phone's home screen (PWA) and get lightning, freeze and wind alerts as notifications. Needs HTTPS (e.g. Tailscale). | Medium |
+| Daily morning brief | One-line "what to wear / need an umbrella?" for the day, on the home page, plus an optional notification. | Small |
+| Forecast scorecard | Compares past forecasts with what the station actually recorded, to show how much to trust them. | Medium |
+| Garden & yard | Frost risk, rain this week vs. normal, evapotranspiration, and a "water the lawn?" hint. | Medium |
+| Sensor health | Battery voltage trend, "station offline" alert, and temperature/pressure checks against KDAL/KDFW to spot sensor drift. | Small |
+| Home Assistant / MQTT | Publish station data so smart-home automations can use it. | Small |
+| Real lightning map | A lightning network feed with actual strike locations (most need an API key or license). | Medium |
+| Yearly climate report and CSV export | A one-page year summary, plus a download of the history. | Small |
+
+---
+
+## 12. Change log
 
 Newest first. **Add an entry for every push to `main`** (see the rules below).
+
+### 2026-11-30 · Settings page and guide rules
+- Added the ⚙ **Settings page** (`/settings`): edit places (with city search), airports, alerts, refresh rates and feeds in the browser. Edits are saved in the database and survive restarts. Optional `SETTINGS_PASSWORD`.
+- New code: `app/settings_store.py`, `static/settings.html`, `static/js/settings.js`, and the `/api/settings` and `/api/geocode` endpoints. Refresh loops now reread their interval each cycle.
+- Guide: added the Future ideas list. Documentation is now required for changes that matter to users or future agents, rather than every push.
 
 ### 2026-11-30 · Project guide added
 - Added this guide (`docs/PROJECT_GUIDE.md`), plus `CLAUDE.md` and `AGENTS.md`, which point agents here.
@@ -285,10 +332,12 @@ Newest first. **Add an entry for every push to `main`** (see the rules below).
 
 ## Rules for every change
 
-Every agent or person who pushes to this repo must follow these:
+Every agent or person who changes this repo must follow these:
 
-1. **Update this guide in the same commit or PR** if you add, remove or change a file, setting, endpoint, data source or behavior. Put it in the matching section; for example, code changes go under [2. Code](#2-code).
-2. **Add a change log entry** in [section 11](#11-change-log): the date, a short title, and 1 to 3 plain-language bullets.
-3. Write so a high school graduate can follow it: short sentences, define jargon the first time, and give steps as numbered lists.
-4. Keep it short. Link to files instead of pasting code.
-5. Never put secrets (tokens, passwords) in this file or anywhere in the repo.
+1. **Document anything that matters.** If a change affects what the user sees or does, or something the next agent needs to understand (a new file, setting, endpoint, data source, design decision or behavior), update the matching section of this guide **in the same commit or PR**. For example, code design goes under [2. Code](#2-code). Small fixes that change nothing for the user or the next agent (typos, tweaks, refactors with the same behavior) don't need an entry.
+2. **Log it.** For every documented change, add a change log entry in [section 12](#12-change-log): the date, a short title, and 1 to 3 plain-language bullets.
+3. **Settings belong on the Settings page.** Anything a user might want to change must be editable on the ⚙ Settings page (see [section 6](#6-settings)), not only in `.env`. Secrets are the exception.
+4. **Keep the idea list going.** When you spot a useful related idea, add it to [11. Future ideas](#11-future-ideas) and suggest it to Zeke.
+5. **Write plainly.** Assume a high school graduate is reading: short sentences, explain jargon the first time, and give steps as numbered lists.
+6. **Keep it short.** Link to files instead of pasting code.
+7. **No secrets.** Never put tokens or passwords in this file or anywhere in the repo.

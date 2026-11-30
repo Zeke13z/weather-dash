@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dashboard Settings</title>
+  <link rel="icon" href="/static/icon.svg">
+  <link rel="stylesheet" href="/static/css/app.css">
+  <script>
+    try { const p = localStorage.getItem("wd-theme") || "auto"; const h = new Date().getHours();
+      document.documentElement.dataset.theme = p === "auto" ? (h >= 7 && h < 18 ? "light" : "dark") : p; } catch (e) {}
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="24" cy="24" r="11" fill="#f6b21a"/><path d="M18 50h30a10 10 0 0 0 1-19.9A14 14 0 0 0 22 26.5 11.5 11.5 0 0 0 18 50z" fill="#e8edf5" stroke="#b9c3d3"/></svg>
+      <span id="brand-name">Weather</span>
+    </div>
+    <nav class="nav"><a href="/">Home</a><a href="/aviation">Aviation</a><a href="/settings" class="active" aria-label="Settings">⚙ Settings</a></nav>
+    <div class="spacer"></div>
+    <div class="seg" role="group" aria-label="Theme">
+      <button data-theme-btn="auto">Auto</button><button data-theme-btn="light">Light</button><button data-theme-btn="dark">Dark</button>
+    </div>
+  </header>
+
+  <main class="settings">
+    <section style="margin-top:8px">
+      <div class="section-head"><h2>Settings</h2><span class="sub">Changes save to the dashboard and apply right away unless marked "restart".</span></div>
+      <div id="info" class="card small"></div>
+    </section>
+    <form id="form" autocomplete="off"></form>
+    <div class="savebar" id="savebar" hidden>
+      <span id="save-msg">Unsaved changes</span>
+      <span class="spacer"></span>
+      <input type="password" id="pw" placeholder="Settings password" hidden>
+      <button type="button" class="btn" id="discard">Discard</button>
+      <button type="button" class="btn primary" id="save">Save changes</button>
+    </div>
+  </main>
+  <footer>Your Tempest token isn't editable here, on purpose. It lives in the <code>.env</code> file or the Unraid template, so it never shows on a web page.</footer>
+  <script type="module" src="/static/js/settings.js"></script>
+</body>
+</html>

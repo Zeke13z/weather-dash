@@ -57,8 +57,13 @@ class Service:
             db_path = db_path[:-3] + ".demo.db"
         self.db = History(db_path, settings.timezone, settings.home_elev_m)
         self._cache: dict[str, tuple[Any, Any]] = {}
+        # Saved edits from the Settings page override env defaults.
+        from .settings_store import SettingsStore
+        self.settings_store = SettingsStore(settings, self.db)
+        if settings.home_name and settings.home_name != "Home":
+            self.station.name = settings.home_name
         self.client = httpx.AsyncClient(follow_redirects=True)
-        self.limiter = RateLimiter(settings.rest_budget_per_min)
+        self.limiter = RateLimiter(self.s.rest_budget_per_min)
         self.rest = TempestRest(settings.tempest_token, self.limiter, self.client) if settings.tempest_token else None
         self.ext = External(self.client, settings.user_agent)
 
@@ -112,9 +117,9 @@ class Service:
         self.udp = None
         if self.s.use_udp and not self.s.is_demo:
             self.udp = await udp_listener(self.s.udp_port, self.handle_message)
-        self.tasks.append(asyncio.create_task(self._loop(self.poll_models, self.s.openmeteo_poll_seconds, "open-meteo")))
-        self.tasks.append(asyncio.create_task(self._loop(self.poll_aviation, self.s.metar_poll_seconds, "aviation")))
-        self.tasks.append(asyncio.create_task(self._loop(self.poll_nws, self.s.nws_alerts_poll_seconds, "nws")))
+        self.tasks.append(asyncio.create_task(self._loop(self.poll_models, "openmeteo_poll_seconds", "open-meteo")))
+        self.tasks.append(asyncio.create_task(self._loop(self.poll_aviation, "metar_poll_seconds", "aviation")))
+        self.tasks.append(asyncio.create_task(self._loop(self.poll_nws, "nws_alerts_poll_seconds", "nws")))
         self.tasks.append(asyncio.create_task(self._loop(self.tick, 30, "tick")))
 
     async def _tempest_boot(self) -> None:
@@ -137,8 +142,8 @@ class Service:
             self.ws_status = "connecting"
             self.tasks.append(asyncio.create_task(websocket_loop(
                 self.s.tempest_token, self.station.device_id, self.handle_message, self._ws_status)))
-        self.tasks.append(asyncio.create_task(self._loop(self.poll_obs, self.s.obs_poll_seconds, "obs")))
-        self.tasks.append(asyncio.create_task(self._loop(self.poll_forecast, self.s.forecast_poll_seconds, "forecast")))
+        self.tasks.append(asyncio.create_task(self._loop(self.poll_obs, "obs_poll_seconds", "obs")))
+        self.tasks.append(asyncio.create_task(self._loop(self.poll_forecast, "forecast_poll_seconds", "forecast")))
         self.tasks.append(asyncio.create_task(self._safe(self.backfill(), "backfill")))
         # Station coordinates may have changed from the defaults; refresh models now.
         await self._safe(self.poll_models(), "open-meteo")
@@ -169,11 +174,36 @@ class Service:
             log.warning("%s failed: %s", name, msg)
             return False
 
-    async def _loop(self, fn, every: int, name: str) -> None:
+    async def _loop(self, fn, every, name: str) -> None:
+        """Run fn forever. `every` is seconds, or the name of a Settings field so a
+        change on the Settings page takes effect on the next cycle."""
         while True:
             if await self._safe(fn(), name):
                 self.updated[name] = time.time()
-            await asyncio.sleep(max(5, every))
+            interval = getattr(self.s, every) if isinstance(every, str) else every
+            await asyncio.sleep(max(5, int(interval)))
+
+    def apply_settings(self, changed: set[str]) -> None:
+        """React to edits from the Settings page without a restart."""
+        if "home_name" in changed and self.s.home_name:
+            self.station.name = self.s.home_name
+        if "rest_budget_per_min" in changed:
+            self.limiter.set_rate(self.s.rest_budget_per_min)
+        if changed & {"cities", "airports"}:
+            self._airport_models = {}
+            self.tasks.append(asyncio.create_task(self._refresh_places()))
+        self._cache.pop("current", None)
+        self.publish("alerts", self.alerts())
+
+    async def _refresh_places(self) -> None:
+        await self._safe(self.poll_models(), "open-meteo")
+        if self.s.is_demo:
+            self.places, self.airports = [], []
+            self.mock.install_synthetic_externals()
+            self.publish("places", self.places)
+            self.publish("airports", self.airports)
+        else:
+            await self._safe(self.poll_aviation(), "aviation")
 
     # ---- Tempest ------------------------------------------------------------
 
