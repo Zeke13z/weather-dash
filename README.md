@@ -7,6 +7,7 @@ A locally hosted dashboard for a Tempest weather station. It shows a live 3D sky
 - **Units**: °F, knots, inHg, feet, statute miles.
 - **Alerts**: lightning within 10 SM, freezing (now or forecast), high wind, and active NWS alerts for your location.
 - **Themes**: Auto (light while the sun is up, dark after civil twilight), Light or Dark.
+- **Settings page** (`/settings`, the ⚙ link): change places, airports, alert levels and refresh rates in the browser, with no file editing. Most changes apply right away; a few marked "restart" apply the next time the container starts.
 
 ## Where the data comes from
 
@@ -82,7 +83,7 @@ With no token, the app runs on a simulated station so you can see everything wor
 
 ## Settings
 
-All settings are environment variables. They can go in `.env` or the Unraid template. See `.env.example` for the full list. The main ones:
+Everyday settings can be changed on the ⚙ **Settings page** in the browser. Those edits are saved and survive restarts. The values below are the starting defaults, set as environment variables in `.env` or the Unraid template. The token and a few startup-only items (`TZ`, `PORT`) can only be set there. See `.env.example` for the full list. The main ones:
 
 | Variable | Default | |
 |---|---|---|
@@ -99,6 +100,8 @@ All settings are environment variables. They can go in `.env` or the Unraid temp
 Every observation (1 per minute) is stored in SQLite at `/data/weather.db`, about 30 MB per year. Daily highs and lows, rain totals and all-time records are computed from it. "On this day" fills in once you have more than a year of data. Back up `/mnt/user/appdata/weather-dash` with the rest of your appdata.
 
 ## Development
+
+Working on the code (human or AI)? Start with [docs/PROJECT_GUIDE.md](docs/PROJECT_GUIDE.md), the master guide to every part of the project, and keep it updated with each change.
 
 ```bash
 pip install -r requirements.txt pytest

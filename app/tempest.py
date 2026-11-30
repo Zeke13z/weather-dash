@@ -52,6 +52,11 @@ class RateLimiter:
                     return
                 await asyncio.sleep((1 - self.tokens) / self.rate)
 
+    def set_rate(self, per_minute: int) -> None:
+        self.capacity = max(1, per_minute)
+        self.rate = self.capacity / 60.0
+        self.tokens = min(self.tokens, self.capacity)
+
     def drain(self) -> None:
         """Called on a 429: spend the bucket so we back off as a whole."""
         self.tokens = 0.0

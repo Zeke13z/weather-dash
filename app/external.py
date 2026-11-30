@@ -187,6 +187,20 @@ class External:
             profiles.append({"time": t, "levels": levels})
         return {"profiles": profiles, "elev_m": d.get("elevation")}
 
+    async def geocode(self, q: str) -> list[dict]:
+        data = await self._get("https://geocoding-api.open-meteo.com/v1/search",
+                               {"name": q, "count": 8, "language": "en", "format": "json"})
+        out = []
+        for r in (data or {}).get("results", []) if isinstance(data, dict) else []:
+            if r.get("latitude") is None or r.get("longitude") is None:
+                continue
+            region = r.get("admin1") or ""
+            country = r.get("country_code") or ""
+            label = ", ".join(x for x in (r.get("name"), region if country == "US" else country) if x)
+            out.append({"name": label, "detail": ", ".join(x for x in (region, r.get("country")) if x),
+                        "lat": round(r["latitude"], 4), "lon": round(r["longitude"], 4)})
+        return out
+
     # ---- aviationweather.gov ------------------------------------------------
 
     async def metars(self, ids: list[str]) -> dict[str, list[dict]]:
