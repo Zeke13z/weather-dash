@@ -138,3 +138,40 @@ def test_udp_from_other_device_ignored():
     assert svc.last_obs is None
     asyncio.run(svc.handle_message({"type": "obs_st", "serial_number": "ST-0001", "obs": [ob], "_source": "udp"}))
     assert svc.last_obs is not None
+
+
+def test_settings_store_validate_persist_reset():
+    from app.settings_store import SettingsStore
+    s = Settings()
+    db = os.path.join(tempfile.mkdtemp(), "set.db")
+    store = SettingsStore(s, db)
+    changed, restart = store.update({"alert_gust_kt": 35, "airports": "kdal, KDFW", "backfill_days": 10})
+    assert changed == {"alert_gust_kt", "airports", "backfill_days"} and restart
+    assert s.alert_gust_kt == 35 and s.airports == ["KDAL", "KDFW"]
+    # Survives a restart (new Settings + store over the same DB)
+    s2 = Settings()
+    SettingsStore(s2, db)
+    assert s2.alert_gust_kt == 35 and s2.airports == ["KDAL", "KDFW"]
+    # Bad input is rejected and nothing changes
+    import pytest
+    with pytest.raises(ValueError):
+        store.update({"alert_gust_kt": 500, "airports": ["KDAL"]})
+    with pytest.raises(ValueError):
+        store.update({"cities": [{"name": "X", "lat": 200, "lon": 0}]})
+    assert s.airports == ["KDAL", "KDFW"]
+    # Reset goes back to the environment default
+    store.update({"alert_gust_kt": None})
+    assert s.alert_gust_kt == Settings().alert_gust_kt and "alert_gust_kt" not in store.overrides
+
+
+def test_settings_rejects_bad_numbers_and_types():
+    import pytest
+    from app.settings_store import validate
+    for bad in (float("inf"), "Infinity", "nan", 90.9, True, None):
+        with pytest.raises(ValueError):
+            validate("backfill_days", bad)
+    with pytest.raises(ValueError):
+        validate("home_name", ["a"])
+    with pytest.raises(ValueError):
+        validate("cities", [{"name": "A", "lat": 1, "lon": 1}, {"name": "a", "lat": 2, "lon": 2}])
+    assert validate("alert_gust_kt", "35") == 35.0

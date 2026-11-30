@@ -86,7 +86,8 @@ class MockStation:
         self.svc = svc
         self.rnd = random.Random(42)
         st = svc.station
-        st.name = svc.s.home_name if svc.s.home_name != "Home" else "Demo Station"
+        svc.account_name = "Demo Station"
+        st.name = svc.s.home_name if svc.s.home_name != "Home" else svc.account_name
         st.station_id = 0
         st.device_id = 0
 

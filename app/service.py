@@ -57,8 +57,14 @@ class Service:
             db_path = db_path[:-3] + ".demo.db"
         self.db = History(db_path, settings.timezone, settings.home_elev_m)
         self._cache: dict[str, tuple[Any, Any]] = {}
+        # Saved edits from the Settings page override env defaults.
+        from .settings_store import SettingsStore
+        self.account_name = "Home"  # name from the Tempest account (or "Demo Station")
+        self.settings_store = SettingsStore(settings, settings.db_path)
+        if settings.home_name and settings.home_name != "Home":
+            self.station.name = settings.home_name
         self.client = httpx.AsyncClient(follow_redirects=True)
-        self.limiter = RateLimiter(settings.rest_budget_per_min)
+        self.limiter = RateLimiter(self.s.rest_budget_per_min)
         self.rest = TempestRest(settings.tempest_token, self.limiter, self.client) if settings.tempest_token else None
         self.ext = External(self.client, settings.user_agent)
 
@@ -78,6 +84,9 @@ class Service:
         self.errors: dict[str, str] = {}
         self.updated: dict[str, float] = {}
         self.subscribers: set[asyncio.Queue] = set()
+        self._wakes: dict[str, asyncio.Event] = {}
+        self._models_lock = asyncio.Lock()
+        self._airport_models: dict[str, dict] = {}
         self.tasks: list[asyncio.Task] = []
 
     # ---- pub/sub for Server-Sent Events -------------------------------------
@@ -112,9 +121,9 @@ class Service:
         self.udp = None
         if self.s.use_udp and not self.s.is_demo:
             self.udp = await udp_listener(self.s.udp_port, self.handle_message)
-        self.tasks.append(asyncio.create_task(self._loop(self.poll_models, self.s.openmeteo_poll_seconds, "open-meteo")))
-        self.tasks.append(asyncio.create_task(self._loop(self.poll_aviation, self.s.metar_poll_seconds, "aviation")))
-        self.tasks.append(asyncio.create_task(self._loop(self.poll_nws, self.s.nws_alerts_poll_seconds, "nws")))
+        self.tasks.append(asyncio.create_task(self._loop(self.poll_models, "openmeteo_poll_seconds", "open-meteo")))
+        self.tasks.append(asyncio.create_task(self._loop(self.poll_aviation, "metar_poll_seconds", "aviation")))
+        self.tasks.append(asyncio.create_task(self._loop(self.poll_nws, "nws_alerts_poll_seconds", "nws")))
         self.tasks.append(asyncio.create_task(self._loop(self.tick, 30, "tick")))
 
     async def _tempest_boot(self) -> None:
@@ -137,8 +146,8 @@ class Service:
             self.ws_status = "connecting"
             self.tasks.append(asyncio.create_task(websocket_loop(
                 self.s.tempest_token, self.station.device_id, self.handle_message, self._ws_status)))
-        self.tasks.append(asyncio.create_task(self._loop(self.poll_obs, self.s.obs_poll_seconds, "obs")))
-        self.tasks.append(asyncio.create_task(self._loop(self.poll_forecast, self.s.forecast_poll_seconds, "forecast")))
+        self.tasks.append(asyncio.create_task(self._loop(self.poll_obs, "obs_poll_seconds", "obs")))
+        self.tasks.append(asyncio.create_task(self._loop(self.poll_forecast, "forecast_poll_seconds", "forecast")))
         self.tasks.append(asyncio.create_task(self._safe(self.backfill(), "backfill")))
         # Station coordinates may have changed from the defaults; refresh models now.
         await self._safe(self.poll_models(), "open-meteo")
@@ -169,11 +178,53 @@ class Service:
             log.warning("%s failed: %s", name, msg)
             return False
 
-    async def _loop(self, fn, every: int, name: str) -> None:
+    async def _loop(self, fn, every, name: str) -> None:
+        """Run fn forever. `every` is seconds, or the name of a Settings field.
+        When that setting changes, apply_settings() wakes the loop so the new
+        interval counts from the last run instead of after the old sleep ends."""
+        wake = self._wakes.setdefault(name, asyncio.Event())
         while True:
+            last = time.monotonic()
             if await self._safe(fn(), name):
                 self.updated[name] = time.time()
-            await asyncio.sleep(max(5, every))
+            while True:
+                interval = getattr(self.s, every) if isinstance(every, str) else every
+                remaining = last + max(5, int(interval)) - time.monotonic()
+                if remaining <= 0:
+                    break
+                try:
+                    await asyncio.wait_for(wake.wait(), remaining)
+                    wake.clear()  # interval changed: recompute the remaining time
+                except asyncio.TimeoutError:
+                    break
+
+    def apply_settings(self, changed: set[str]) -> None:
+        """React to edits from the Settings page without a restart."""
+        if "home_name" in changed:
+            self.station.name = (self.s.home_name if self.s.home_name and self.s.home_name != "Home"
+                                 else self.account_name)
+        if "rest_budget_per_min" in changed:
+            self.limiter.set_rate(self.s.rest_budget_per_min)
+        if any(k.endswith("_poll_seconds") for k in changed):
+            for ev in self._wakes.values():
+                ev.set()
+        if changed & {"cities", "airports", "mag_declination"}:
+            self.tasks = [t for t in self.tasks if not t.done()]
+            self.tasks.append(asyncio.create_task(self._refresh_places()))
+        self._cache.pop("current", None)
+        self.publish("alerts", self.alerts())
+
+    async def _refresh_places(self) -> None:
+        models_ok = await self._safe(self.poll_models(), "open-meteo")
+        if self.s.is_demo:
+            if not models_ok:
+                self.places = []
+            self.airports = []
+            self.mock.install_synthetic_externals()
+            self.publish("places", self.places)
+            self.publish("airports", self.airports)
+        else:
+            await self._safe(self.poll_aviation(), "aviation")
 
     # ---- Tempest ------------------------------------------------------------
 
@@ -185,7 +236,8 @@ class Service:
         chosen = next((st for st in stations if st.get("station_id") == self.station.station_id), stations[0])
         st = self.station
         st.station_id = chosen["station_id"]
-        st.name = self.s.home_name if self.s.home_name != "Home" else chosen.get("public_name") or chosen.get("name") or "Home"
+        self.account_name = chosen.get("public_name") or chosen.get("name") or "Home"
+        st.name = self.s.home_name if self.s.home_name != "Home" else self.account_name
         st.lat = chosen.get("latitude", st.lat)
         st.lon = chosen.get("longitude", st.lon)
         st.timezone = chosen.get("timezone") or st.timezone
@@ -298,15 +350,20 @@ class Service:
         return out
 
     async def poll_models(self) -> None:
-        coords = [(self.station.lat, self.station.lon)]
-        coords += [(c.lat, c.lon) for c in self.s.cities]
-        coords += [(a.lat, a.lon) for a in self.airport_defs() if a.lat]
-        results = await self.ext.places(coords)
-        if results:
-            self.home_model = results[0]
-            n = len(self.s.cities)
-            self.places = [{"name": c.name, **r} for c, r in zip(self.s.cities, results[1:1 + n])]
-            self._airport_models = {a.icao: r for a, r in zip([a for a in self.airport_defs() if a.lat], results[1 + n:])}
+        # Snapshot the lists and serialise calls: a Settings save can change them
+        # while a request is in flight, which would pair names with wrong results.
+        async with self._models_lock:
+            cities = list(self.s.cities)
+            apts = [a for a in self.airport_defs() if a.lat]
+            coords = [(self.station.lat, self.station.lon)]
+            coords += [(c.lat, c.lon) for c in cities]
+            coords += [(a.lat, a.lon) for a in apts]
+            results = await self.ext.places(coords)
+            if results:
+                self.home_model = results[0]
+                n = len(cities)
+                self.places = [{"name": c.name, **r} for c, r in zip(cities, results[1:1 + n])]
+                self._airport_models = {a.icao: r for a, r in zip(apts, results[1 + n:])}
         try:
             self.sounding = await self.ext.sounding(self.station.lat, self.station.lon)
             self.errors.pop("sounding", None)

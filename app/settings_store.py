@@ -1,0 +1,197 @@
+"""Settings that can be changed from the in-app Settings page.
+
+Values start from environment variables / .env (see config.py). Edits made on
+the Settings page are saved to settings.json next to the history database
+(e.g. /data/settings.json) and win over the environment until reset. The file is
+shared by demo and real mode, so settings made while trying the demo carry over.
+Secrets such as the Tempest token are deliberately NOT editable here.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import logging
+import math
+import os
+import re
+from pathlib import Path
+from typing import Any
+
+from .config import Place, Settings
+
+# key, label, group, type, extra
+#   type: text | int | float | bool | cities | airports
+#   live: True = applies immediately; False = needs a container restart
+FIELDS: list[dict[str, Any]] = [
+    {"key": "home_name", "label": "Station name", "group": "Places", "type": "text", "live": True,
+     "help": "Shown in the header. Leave as 'Home' to use the name from your Tempest account."},
+    {"key": "cities", "label": "Other places", "group": "Places", "type": "cities", "live": True,
+     "help": "Cities shown on the home page."},
+    {"key": "airports", "label": "Airports", "group": "Aviation", "type": "airports", "live": True,
+     "help": "ICAO codes for the aviation page, e.g. KDAL."},
+    {"key": "mag_declination", "label": "Magnetic declination (°E)", "group": "Aviation", "type": "float",
+     "min": -30, "max": 30, "step": 0.1, "live": True,
+     "help": "Converts magnetic runway headings to true for crosswinds. About 2.7°E around Dallas."},
+    {"key": "alert_lightning_sm", "label": "Lightning alert distance (SM)", "group": "Alerts", "type": "float",
+     "min": 1, "max": 25, "step": 1, "live": True, "help": "Alert when a strike is this close. Tempest detects to ~25 mi."},
+    {"key": "alert_lightning_minutes", "label": "Lightning alert window (min)", "group": "Alerts", "type": "int",
+     "min": 5, "max": 120, "live": True, "help": "How long the alert stays up after the last close strike."},
+    {"key": "alert_freeze_f", "label": "Freeze alert (°F)", "group": "Alerts", "type": "float",
+     "min": 0, "max": 40, "step": 1, "live": True, "help": "Alert at or below this temperature, now or in the 2-day forecast."},
+    {"key": "alert_gust_kt", "label": "Gust alert (kt)", "group": "Alerts", "type": "float",
+     "min": 10, "max": 80, "step": 1, "live": True, "help": "Alert when gusts in the last 15 minutes reach this."},
+    {"key": "alert_sustained_kt", "label": "Sustained wind alert (kt)", "group": "Alerts", "type": "float",
+     "min": 5, "max": 60, "step": 1, "live": True, "help": "Alert when the average wind reaches this."},
+    {"key": "forecast_poll_seconds", "label": "Forecast refresh (s)", "group": "Refresh rates", "type": "int",
+     "min": 60, "max": 3600, "live": True, "help": "Tempest forecast. Uses 1 REST call each time."},
+    {"key": "obs_poll_seconds", "label": "Backup observation poll (s)", "group": "Refresh rates", "type": "int",
+     "min": 30, "max": 600, "live": True, "help": "Only used when live data (WebSocket/UDP) goes quiet."},
+    {"key": "openmeteo_poll_seconds", "label": "Cities & model refresh (s)", "group": "Refresh rates", "type": "int",
+     "min": 300, "max": 7200, "live": True, "help": "Open-Meteo updates its models hourly."},
+    {"key": "metar_poll_seconds", "label": "METAR/TAF refresh (s)", "group": "Refresh rates", "type": "int",
+     "min": 60, "max": 3600, "live": True, "help": "aviationweather.gov."},
+    {"key": "nws_alerts_poll_seconds", "label": "NWS alerts refresh (s)", "group": "Refresh rates", "type": "int",
+     "min": 60, "max": 1800, "live": True, "help": "api.weather.gov watches and warnings."},
+    {"key": "rest_budget_per_min", "label": "Tempest REST budget (calls/min)", "group": "Refresh rates", "type": "int",
+     "min": 10, "max": 95, "live": True, "help": "Tempest allows about 100 per minute. Keep some headroom."},
+    {"key": "backfill_days", "label": "History download (days)", "group": "Data", "type": "int",
+     "min": 0, "max": 3650, "live": False, "help": "Past days fetched at startup (1 call per day). Takes effect on restart."},
+    {"key": "use_websocket", "label": "Tempest WebSocket", "group": "Data", "type": "bool", "live": False,
+     "help": "Live push from Tempest's servers. Takes effect on restart."},
+    {"key": "use_udp", "label": "Hub UDP broadcast", "group": "Data", "type": "bool", "live": False,
+     "help": "Live data straight from your hub on the LAN (needs host networking). Takes effect on restart."},
+]
+BY_KEY = {f["key"]: f for f in FIELDS}
+ICAO = re.compile(r"^[A-Z0-9]{3,4}$")
+log = logging.getLogger("settings")
+
+
+def _to_json(key: str, value: Any) -> Any:
+    if key == "cities":
+        return [{"name": p.name, "lat": p.lat, "lon": p.lon} for p in value]
+    return value
+
+
+def validate(key: str, raw: Any) -> Any:
+    """Return the cleaned value or raise ValueError with a readable message."""
+    f = BY_KEY.get(key)
+    if not f:
+        raise ValueError(f"{key} can't be changed here")
+    t = f["type"]
+    if t == "bool":
+        if not isinstance(raw, bool):
+            raise ValueError(f"{f['label']}: expected on/off")
+        return raw
+    if t in ("int", "float"):
+        if isinstance(raw, bool):
+            raise ValueError(f"{f['label']}: must be a number")
+        try:
+            num = float(raw)
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError(f"{f['label']}: must be a number") from None
+        if not math.isfinite(num):
+            raise ValueError(f"{f['label']}: must be a number")
+        if t == "int" and num != int(num):
+            raise ValueError(f"{f['label']}: must be a whole number")
+        v = int(num) if t == "int" else num
+        if not (f["min"] <= v <= f["max"]):
+            raise ValueError(f"{f['label']}: must be between {f['min']} and {f['max']}")
+        return v
+    if t == "text":
+        if raw is not None and not isinstance(raw, str):
+            raise ValueError(f"{f['label']}: must be text")
+        v = (raw or "").strip()
+        if len(v) > 60:
+            raise ValueError(f"{f['label']}: 60 characters max")
+        return v or "Home"
+    if t == "airports":
+        items = raw if isinstance(raw, list) else str(raw).replace(" ", ",").split(",")
+        out = []
+        for a in items:
+            a = str(a).strip().upper()
+            if not a:
+                continue
+            if not ICAO.match(a):
+                raise ValueError(f"'{a}' doesn't look like an airport code")
+            if a not in out:
+                out.append(a)
+        if len(out) > 12:
+            raise ValueError("12 airports max")
+        return out
+    if t == "cities":
+        if not isinstance(raw, list) or len(raw) > 12:
+            raise ValueError("Other places: up to 12 entries")
+        out = []
+        seen = set()
+        for c in raw:
+            try:
+                name = str(c["name"]).strip()[:60]
+                lat, lon = float(c["lat"]), float(c["lon"])
+            except (KeyError, TypeError, ValueError):
+                raise ValueError("Each place needs a name, latitude and longitude") from None
+            if not name or not (-90 <= lat <= 90) or not (-180 <= lon <= 180):
+                raise ValueError(f"'{name or '?'}': check the name and coordinates")
+            if name.lower() in seen:
+                raise ValueError(f"'{name}' is listed twice")
+            seen.add(name.lower())
+            out.append(Place(name, lat, lon))
+        return out
+    raise ValueError(f"unsupported type {t}")
+
+
+class SettingsStore:
+    def __init__(self, settings: Settings, db_path: str):
+        self.s = settings
+        self.path = Path(db_path).with_name("settings.json")
+        # What the environment / .env said, so "reset" can go back to it.
+        self.defaults = {k: copy.deepcopy(getattr(settings, k)) for k in BY_KEY}
+        self.overrides: dict[str, Any] = {}
+        try:
+            saved = json.loads(self.path.read_text()) if self.path.is_file() else {}
+        except (OSError, json.JSONDecodeError) as exc:
+            log.warning("Ignoring unreadable %s: %s", self.path, exc)
+            saved = {}
+        for k, v in saved.items():
+            if k in BY_KEY:
+                try:
+                    val = validate(k, v)
+                except ValueError:
+                    continue
+                self.overrides[k] = val
+                setattr(settings, k, val)
+
+    def view(self) -> list[dict]:
+        out = []
+        for f in FIELDS:
+            k = f["key"]
+            out.append({**f, "value": _to_json(k, getattr(self.s, k)),
+                        "default": _to_json(k, self.defaults[k]), "overridden": k in self.overrides})
+        return out
+
+    def update(self, changes: dict[str, Any]) -> tuple[set[str], bool]:
+        """Apply {key: value}; value None resets to the default. All-or-nothing.
+        Returns (changed keys, restart_needed)."""
+        cleaned: dict[str, Any] = {}
+        for k, raw in changes.items():
+            cleaned[k] = None if raw is None else validate(k, raw)
+        changed: set[str] = set()
+        restart = False
+        for k, v in cleaned.items():
+            new = copy.deepcopy(self.defaults[k]) if v is None else v
+            if _to_json(k, new) == _to_json(k, getattr(self.s, k)) and (v is None) == (k not in self.overrides):
+                continue
+            setattr(self.s, k, new)
+            if v is None:
+                self.overrides.pop(k, None)
+            else:
+                self.overrides[k] = v
+            changed.add(k)
+            restart = restart or not BY_KEY[k]["live"]
+        self._save()
+        return changed, restart
+
+    def _save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({k: _to_json(k, v) for k, v in self.overrides.items()}, indent=2))
+        os.replace(tmp, self.path)  # atomic, so a crash can't leave a half-written file

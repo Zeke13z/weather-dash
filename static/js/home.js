@@ -168,7 +168,7 @@ function renderHourly() {
 // ---------- cities ----------
 function renderCities() {
   const el = $("#cities");
-  if (!S.places?.length) { el.innerHTML = `<div class="card muted">Add places with the CITIES setting.</div>`; return; }
+  if (!S.places?.length) { el.innerHTML = `<div class="card muted">Add places on the <a href="/settings">⚙ Settings</a> page.</div>`; return; }
   el.innerHTML = S.places.map((p) => {
     const c = p.current || {};
     const next = (p.daily || []).slice(0, 3);
