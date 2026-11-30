@@ -100,6 +100,8 @@ Every observation (1 per minute) is stored in SQLite at `/data/weather.db`, abou
 
 ## Development
 
+Working on the code (human or AI)? Start with [docs/PROJECT_GUIDE.md](docs/PROJECT_GUIDE.md), the master guide to every part of the project, and keep it updated with each change.
+
 ```bash
 pip install -r requirements.txt pytest
 python -m pytest -q          # meteorology + data shaping tests
