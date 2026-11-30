@@ -1,0 +1,153 @@
+"""Runtime settings, all read from environment variables (or a local .env file).
+
+Nothing secret lives in the repo. Put TEMPEST_TOKEN in an uncommitted .env file
+or pass it to the container with `-e TEMPEST_TOKEN=...`.
+"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+def _load_dotenv() -> None:
+    """Minimal .env loader so local runs work without extra dependencies.
+
+    Real environment variables always win over values in the file.
+    """
+    for candidate in (Path(os.getenv("ENV_FILE", ".env")), Path("/config/.env")):
+        if not candidate.is_file():
+            continue
+        for raw in candidate.read_text().splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, value = line.partition("=")
+            key = key.strip()
+            value = value.strip().strip('"').strip("'")
+            os.environ.setdefault(key, value)
+
+
+_load_dotenv()
+
+
+def _env(name: str, default: str = "") -> str:
+    return os.getenv(name, default).strip()
+
+
+def _float(name: str, default: float) -> float:
+    try:
+        return float(_env(name, str(default)))
+    except ValueError:
+        return default
+
+
+def _int(name: str, default: int) -> int:
+    try:
+        return int(float(_env(name, str(default))))
+    except ValueError:
+        return default
+
+
+def _bool(name: str, default: bool) -> bool:
+    val = _env(name, "1" if default else "0").lower()
+    return val in ("1", "true", "yes", "on")
+
+
+@dataclass
+class Place:
+    name: str
+    lat: float
+    lon: float
+
+
+@dataclass
+class Airport:
+    icao: str
+    name: str
+    lat: float
+    lon: float
+    elev_ft: float
+    runways: list[str]  # runway designators, e.g. ["13L/31R", "17/35"]
+
+
+def _parse_cities(raw: str) -> list[Place]:
+    """CITIES="Coppell, TX:32.9546:-97.0150;Austin, TX:30.2672:-97.7431"."""
+    places: list[Place] = []
+    for chunk in raw.split(";"):
+        parts = chunk.strip().rsplit(":", 2)
+        if len(parts) != 3:
+            continue
+        try:
+            places.append(Place(parts[0].strip(), float(parts[1]), float(parts[2])))
+        except ValueError:
+            continue
+    return places
+
+
+# Known airports. Coordinates/elevations from FAA airport data. Runway designators
+# are magnetic; MAG_DECLINATION converts them to true for crosswind math because
+# METAR winds are reported relative to true north.
+KNOWN_AIRPORTS: dict[str, Airport] = {
+    "KF46": Airport("KF46", "Rockwall Muni", 32.9306, -96.4356, 574, ["17/35"]),
+    "KDAL": Airport("KDAL", "Dallas Love Field", 32.8471, -96.8518, 487, ["13L/31R", "13R/31L"]),
+    "KDFW": Airport("KDFW", "Dallas/Fort Worth Intl", 32.8968, -97.0380, 607,
+                    ["13L/31R", "13R/31L", "17C/35C", "17L/35R", "17R/35L", "18L/36R", "18R/36L"]),
+}
+
+
+@dataclass
+class Settings:
+    tempest_token: str = field(default_factory=lambda: _env("TEMPEST_TOKEN") or _env("Tempest_token"))
+    station_id: str = field(default_factory=lambda: _env("TEMPEST_STATION_ID"))
+    demo: bool = field(default_factory=lambda: _bool("DEMO_MODE", False))
+
+    # Live data sources. The WebSocket gives one full observation per minute plus
+    # 3-second rapid wind and instant lightning events. The UDP broadcast is the
+    # same data straight from the hub on your LAN (needs host networking).
+    use_websocket: bool = field(default_factory=lambda: _bool("TEMPEST_USE_WEBSOCKET", True))
+    use_udp: bool = field(default_factory=lambda: _bool("TEMPEST_USE_UDP", True))
+    udp_port: int = field(default_factory=lambda: _int("TEMPEST_UDP_PORT", 50222))
+
+    # REST budget. Tempest allows ~100 REST requests per minute per user; we cap
+    # ourselves below that, shared across everything this app does.
+    rest_budget_per_min: int = field(default_factory=lambda: _int("TEMPEST_REST_BUDGET_PER_MIN", 90))
+    obs_poll_seconds: int = field(default_factory=lambda: _int("TEMPEST_OBS_POLL_SECONDS", 60))
+    forecast_poll_seconds: int = field(default_factory=lambda: _int("TEMPEST_FORECAST_POLL_SECONDS", 300))
+    backfill_days: int = field(default_factory=lambda: _int("BACKFILL_DAYS", 365))
+
+    # Third party, keyless sources.
+    openmeteo_poll_seconds: int = field(default_factory=lambda: _int("OPENMETEO_POLL_SECONDS", 900))
+    metar_poll_seconds: int = field(default_factory=lambda: _int("METAR_POLL_SECONDS", 300))
+    nws_alerts_poll_seconds: int = field(default_factory=lambda: _int("NWS_ALERTS_POLL_SECONDS", 120))
+    user_agent: str = field(default_factory=lambda: _env("HTTP_USER_AGENT", "weather-dash (home dashboard)"))
+
+    cities: list[Place] = field(default_factory=lambda: _parse_cities(
+        _env("CITIES", "Coppell, TX:32.9546:-97.0150")))
+    airports: list[str] = field(default_factory=lambda: [
+        a.strip().upper() for a in _env("AIRPORTS", "KF46,KDAL,KDFW").split(",") if a.strip()])
+    mag_declination: float = field(default_factory=lambda: _float("MAG_DECLINATION", 2.7))
+
+    # Fallback location (used in demo mode or if the station has no coordinates).
+    home_lat: float = field(default_factory=lambda: _float("HOME_LAT", 32.93))
+    home_lon: float = field(default_factory=lambda: _float("HOME_LON", -96.75))
+    home_elev_m: float = field(default_factory=lambda: _float("HOME_ELEV_M", 180.0))
+    home_name: str = field(default_factory=lambda: _env("HOME_NAME", "Home"))
+    timezone: str = field(default_factory=lambda: _env("TZ", "America/Chicago"))
+
+    # Local alert thresholds (US units).
+    alert_lightning_sm: float = field(default_factory=lambda: _float("ALERT_LIGHTNING_SM", 10))
+    alert_lightning_minutes: int = field(default_factory=lambda: _int("ALERT_LIGHTNING_MINUTES", 30))
+    alert_freeze_f: float = field(default_factory=lambda: _float("ALERT_FREEZE_F", 32))
+    alert_gust_kt: float = field(default_factory=lambda: _float("ALERT_GUST_KT", 30))
+    alert_sustained_kt: float = field(default_factory=lambda: _float("ALERT_SUSTAINED_KT", 20))
+
+    db_path: str = field(default_factory=lambda: _env("DB_PATH", "data/weather.db"))
+    port: int = field(default_factory=lambda: _int("PORT", 8080))
+
+    @property
+    def is_demo(self) -> bool:
+        return self.demo or not self.tempest_token
+
+
+settings = Settings()

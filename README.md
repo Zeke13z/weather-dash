@@ -1,2 +1,111 @@
 # weather-dash
-a virtual and visual Web visualizer of current weather based on the tempest weather network.  it will use data from my sensors and the network if possible. 
+
+A locally hosted dashboard for a Tempest weather station. It shows a live 3D sky driven by the station's real readings, a forecast that's easy to read at a glance, long-term history and records, and a second page with aviation detail.
+
+- **Home page** (`/`): current conditions over a 3D scene, a plain-English summary, 3/7/10-day outlook, next 24 hours, other cities (Coppell, TX by default), radar + lightning map, history charts (24 h to 1 yr), and station records.
+- **Aviation page** (`/aviation`): altimeter, pressure and density altitude, dew point spread, estimated cloud base, 1/3/6/12/24 h pressure tendency, wind rose, model Skew-T and winds/temps aloft, plus METAR, TAF, flight category and runway crosswinds for KF46, KDAL and KDFW.
+- **Units**: °F, knots, inHg, feet, statute miles.
+- **Alerts**: lightning within 10 SM, freezing (now or forecast), high wind, and active NWS alerts for your location.
+- **Themes**: Auto (light while the sun is up, dark after civil twilight), Light or Dark.
+
+## Where the data comes from
+
+| Source | What it gives us | Limits / cost |
+|---|---|---|
+| Tempest WebSocket | 1-minute observations, 3-second wind, lightning strikes and rain-start events, pushed as they happen | 10 connections per user. We use 1. |
+| Tempest hub UDP (port 50222) | The same data straight from the hub on your LAN, with no internet needed | None. Needs host networking. |
+| Tempest REST | Station discovery, history backfill, `better_forecast` (10-day forecast tuned to your station), and a fallback for observations | About 100 requests/min per user. The app caps itself at 90/min. |
+| Open-Meteo | Other cities, airport model data, cloud layers, CAPE/LI, and a model sounding for the Skew-T | Free, no key |
+| aviationweather.gov | METAR and TAF | Free, no key |
+| api.weather.gov | NWS watches and warnings | Free, no key |
+| RainViewer | Radar tiles (loaded by your browser) | Free, no key |
+
+**How often it refreshes:** the Tempest sensor only produces one full observation per minute, so polling faster would just return the same data. Live data arrives by push instead (WebSocket and UDP), including wind every 3 seconds and lightning the moment it's detected. The REST API is only polled when push goes quiet, so normal running uses about 1 REST call every 5 minutes (for the forecast). That leaves almost all of the budget for the first-run history download, which the shared rate limiter paces under the cap.
+
+### What's accurate in the 3D scene
+
+- The sun and moon are placed for your station's latitude, longitude and the current time, and the moon shows its real phase. The sky color comes from the Preetham atmospheric scattering model.
+- Daytime cloud cover is measured: the station's solar radiation is compared with a clear-sky model (Haurwitz), then inverted with Kasten–Czeplak. At night the model's cloud cover is used. Cloud base comes from the temperature/dew point spread (LCL).
+- The windsock follows the 3-second rapid wind. It's FAA-style, fully extended at 15 kt. Clouds drift downwind.
+- Rain density follows the measured rain rate, and it switches to snow at 34 °F or below. Lightning bolts appear on real strike events at the reported distance. Tempest doesn't report a bearing, so the bolt's direction is random.
+- Fog appears when the spread is 2 °F or less with RH of 96% or more. Haze is based on visibility (Koschmieder).
+- The camera looks south. Add `?at=17:15` to the URL to preview the sky at another time of day.
+
+## Setup
+
+### 1. Get a Tempest token
+
+Go to tempestwx.com, then **Settings → Data Authorizations → Create Token**. Keep the token private.
+
+> The token in this repo's GitHub Actions secret (`Tempest_token`) can't be read by a container on your server. Give the token to the container directly, as shown below. It is never committed.
+
+### 2a. Unraid with Docker Compose (builds from this repo; `git pull` to update)
+
+From the Unraid terminal:
+
+```bash
+cd /mnt/user/appdata
+git clone https://github.com/Zeke13z/weather-dash.git weather-dash-src
+cd weather-dash-src
+cp .env.example .env
+nano .env                       # paste TEMPEST_TOKEN=..., adjust CITIES/AIRPORTS if you like
+echo "DATA_DIR=/mnt/user/appdata/weather-dash" >> .env
+docker compose up -d --build
+```
+
+Open `http://<unraid-ip>:8080`. To update later:
+
+```bash
+cd /mnt/user/appdata/weather-dash-src && git pull && docker compose up -d --build
+```
+
+(The *Docker Compose Manager* plugin works too. Point it at this folder.)
+
+### 2b. Unraid template (pulls a prebuilt image)
+
+On every push to `main`, `.github/workflows/docker.yml` publishes `ghcr.io/zeke13z/weather-dash:latest`. Copy `unraid/weather-dash.xml` to `/boot/config/plugins/dockerMan/templates-user/`. Then go to **Docker → Add Container**, choose the template, and paste your token into the masked *Tempest token* field. Unraid's "check for updates" will pick up new builds. If the repo is private, either make the package public in GitHub → Packages, or run `docker login ghcr.io` on the server first.
+
+### 2c. Anywhere else
+
+```bash
+docker run -d --name weather-dash --network host \
+  -e TEMPEST_TOKEN=your-token -v weather-dash-data:/data weather-dash:local
+# or without Docker:
+pip install -r requirements.txt
+cp .env.example .env   # add your token
+uvicorn app.main:app --host 0.0.0.0 --port 8080
+```
+
+### Demo mode
+
+With no token, the app runs on a simulated station so you can see everything working. Set `DEMO_WEATHER=storm` to watch rain, gusts and lightning.
+
+## Settings
+
+All settings are environment variables. They can go in `.env` or the Unraid template. See `.env.example` for the full list. The main ones:
+
+| Variable | Default | |
+|---|---|---|
+| `TEMPEST_TOKEN` | (none) | Required for real data |
+| `TEMPEST_STATION_ID` | first station | If your token sees more than one |
+| `CITIES` | `Coppell, TX:32.9546:-97.0150` | `Name:lat:lon;Name:lat:lon` |
+| `AIRPORTS` | `KF46,KDAL,KDFW` | Known runways are built in for these three |
+| `BACKFILL_DAYS` | `365` | History downloaded on first start, 1 call per day |
+| `ALERT_LIGHTNING_SM` / `ALERT_GUST_KT` / `ALERT_FREEZE_F` | 10 / 30 / 32 | Alert thresholds |
+| `TEMPEST_USE_UDP` | `true` | Needs `network_mode: host` |
+
+## History
+
+Every observation (1 per minute) is stored in SQLite at `/data/weather.db`, about 30 MB per year. Daily highs and lows, rain totals and all-time records are computed from it. "On this day" fills in once you have more than a year of data. Back up `/mnt/user/appdata/weather-dash` with the rest of your appdata.
+
+## Development
+
+```bash
+pip install -r requirements.txt pytest
+python -m pytest -q          # meteorology + data shaping tests
+uvicorn app.main:app --reload --port 8080
+```
+
+The backend is `app/` (FastAPI). `service.py` holds the live state and the polling loops, `tempest.py` the Tempest clients, `external.py` Open-Meteo/AWC/NWS, `wx.py` the formulas, and `db.py` the history. The frontend is plain ES modules in `static/js` with no build step. three.js and Leaflet are vendored in `static/vendor`, so the page doesn't depend on a CDN.
+
+For situational awareness only. Use official sources for flight planning.
