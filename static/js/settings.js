@@ -4,6 +4,8 @@ import { $, $$, api, esc, initTheme } from "./common.js";
 
 let fields = [];
 let draft = {}; // key -> new value (null = reset to default)
+let badInputs = {}; // key -> true while a number box holds an invalid value
+let pendingAdds = []; // airport codes typed but not yet confirmed
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -44,6 +46,7 @@ function input(f) {
 }
 
 function render() {
+  pendingAdds = [];
   const groups = [...new Set(fields.map((f) => f.group))];
   $("#form").innerHTML = groups.map((g) => `
     <section><div class="section-head"><h2>${esc(g)}</h2></div>
@@ -64,37 +67,57 @@ function wire() {
     const el = $(`#f-${f.key}`);
     if (!el) continue;
     if (f.type === "bool") el.addEventListener("change", () => setDraft(f, el.checked));
-    else if (f.type === "int" || f.type === "float") el.addEventListener("change", () => setDraft(f, f.type === "int" ? parseInt(el.value, 10) : parseFloat(el.value)));
-    else if (f.type === "text") el.addEventListener("input", () => setDraft(f, el.value));
+    else if (f.type === "int" || f.type === "float") {
+      el.addEventListener("input", () => {
+        const n = Number(el.value);
+        // Empty or invalid: flag it and keep the last good value (don't silently reset).
+        const ok = el.value.trim() !== "" && Number.isFinite(n) && n >= f.min && n <= f.max && (f.type === "float" || Number.isInteger(n));
+        el.classList.toggle("bad", !ok);
+        if (ok) setDraft(f, n); else delete draft[f.key];
+        badInputs[f.key] = !ok;
+        updateBar();
+      });
+    } else if (f.type === "text") el.addEventListener("input", () => setDraft(f, el.value.trim() || "Home"));
     else if (f.type === "airports") {
       el.addEventListener("click", (e) => {
         const a = e.target.dataset.del;
         if (a) { setDraft(f, current(f).filter((x) => x !== a)); render(); }
       });
       const add = el.querySelector("[data-add]");
-      add.addEventListener("keydown", (e) => {
-        if (e.key !== "Enter") return;
-        e.preventDefault();
+      const commit = (refocus) => {
         const code = add.value.trim().toUpperCase();
-        if (!/^[A-Z0-9]{3,4}$/.test(code)) { add.classList.add("bad"); return; }
+        if (!code) return true;
+        if (!/^[A-Z0-9]{3,4}$/.test(code)) { add.classList.add("bad"); return false; }
         if (!current(f).includes(code)) setDraft(f, [...current(f), code]);
         render();
-        $(`#f-${f.key} [data-add]`).focus();
-      });
+        if (refocus) $(`#f-${f.key} [data-add]`).focus();
+        return true;
+      };
+      pendingAdds.push(() => commit(false));
+      add.addEventListener("input", () => add.classList.remove("bad"));
+      add.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === ",") { e.preventDefault(); commit(true); } });
+      add.addEventListener("blur", () => commit(false));
     } else if (f.type === "cities") {
       el.addEventListener("click", (e) => {
         if (e.target.dataset.rm !== undefined) { const v = [...current(f)]; v.splice(+e.target.dataset.rm, 1); setDraft(f, v); render(); }
         const pick = e.target.closest("[data-pick]");
-        if (pick) { const c = JSON.parse(pick.dataset.pick); setDraft(f, [...current(f), c]); render(); }
+        if (pick) {
+          const c = JSON.parse(pick.dataset.pick);
+          if (current(f).some((x) => x.name.toLowerCase() === c.name.toLowerCase())) { toast(`${c.name} is already in the list`, true); return; }
+          if (current(f).length >= 12) { toast("12 places max", true); return; }
+          setDraft(f, [...current(f), c]); render();
+        }
       });
       const q = el.querySelector("[data-q]"), res = el.querySelector("[data-results]");
-      let t;
+      let t, seq = 0;
       q.addEventListener("input", () => {
         clearTimeout(t);
+        const mine = ++seq;
         if (q.value.trim().length < 2) { res.innerHTML = ""; return; }
         t = setTimeout(async () => {
           try {
             const list = await api(`/api/geocode?q=${encodeURIComponent(q.value.trim())}`);
+            if (mine !== seq) return; // a newer search is on its way
             res.innerHTML = list.map((c) => `<button type="button" class="result" data-pick='${esc(JSON.stringify({ name: c.name, lat: c.lat, lon: c.lon }))}'><b>${esc(c.name)}</b> <span class="faint">${esc(c.detail)} · ${c.lat}, ${c.lon}</span></button>`).join("") || `<div class="faint small">No matches.</div>`;
           } catch { res.innerHTML = `<div class="faint small">City search is unavailable right now.</div>`; }
         }, 300);
@@ -110,6 +133,8 @@ function wire() {
 }
 
 async function save() {
+  if (!pendingAdds.every((fn) => fn())) { toast("Fix the highlighted airport code first", true); return; }
+  if (Object.values(badInputs).some(Boolean)) { toast("Fix the highlighted number first", true); return; }
   const btn = $("#save");
   btn.disabled = true;
   try {
@@ -117,11 +142,16 @@ async function save() {
     if (!$("#pw").hidden) headers["X-Settings-Password"] = $("#pw").value;
     const r = await fetch("/api/settings", { method: "PUT", headers, body: JSON.stringify(draft) });
     const body = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(body.detail || `HTTP ${r.status}`);
+    if (!r.ok) {
+      const d = body.detail;
+      throw new Error(Array.isArray(d) ? d.map((x) => x.msg || JSON.stringify(x)).join("; ") : d || `HTTP ${r.status}`);
+    }
     fields = body.fields;
     draft = {};
+    badInputs = {};
     render();
     updateBar();
+    loadInfo().catch(() => {});
     toast(body.restart_needed ? "Saved. Some changes take effect after the container restarts." : "Saved and applied.");
   } catch (e) {
     toast(e.message, true);
@@ -138,12 +168,9 @@ function toast(msg, bad = false) {
   setTimeout(() => el.remove(), 5000);
 }
 
-async function boot() {
-  const s = await api("/api/settings");
-  fields = s.fields;
+function renderInfo(s) {
   const i = s.info;
   $("#brand-name").textContent = i.station?.name || "Weather";
-  initTheme(i.station);
   $("#pw").hidden = !s.password_required;
   $("#info").innerHTML = `
     <div class="kv">
@@ -151,11 +178,21 @@ async function boot() {
       <div><span>Station</span><b>${esc(i.station?.name || "--")}${i.station?.station_id ? ` · #${i.station.station_id}` : ""}</b></div>
       <div><span>Time zone</span><b>${esc(i.timezone)}</b></div>
       <div><span>History file</span><b style="font-size:13px">${esc(i.db_path)}</b></div>
+      <div><span>Saved settings</span><b style="font-size:13px">${esc(i.settings_file)}</b></div>
     </div>`;
+}
+
+async function loadInfo() { renderInfo(await api("/api/settings")); }
+
+async function boot() {
+  const s = await api("/api/settings");
+  fields = s.fields;
+  renderInfo(s);
+  initTheme(s.info.station);
   render();
   $("#save").addEventListener("click", save);
   $("#discard").addEventListener("click", () => { draft = {}; render(); updateBar(); });
-  window.addEventListener("beforeunload", (e) => { if (Object.keys(draft).length) { e.preventDefault(); } });
+  window.addEventListener("beforeunload", (e) => { if (Object.keys(draft).length) e.preventDefault(); });
 }
 
 boot().catch((e) => { $("#form").innerHTML = `<div class="card">Couldn't load settings: ${esc(e.message)}</div>`; });

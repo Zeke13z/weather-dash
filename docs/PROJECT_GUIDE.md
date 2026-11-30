@@ -10,6 +10,7 @@ This is the master lookup file for anyone, human or AI, who works on this projec
 
 | I need to... | Go to |
 |---|---|
+| Look up a technical word | [Glossary](#glossary) |
 | Understand what the app is | [1. What this project is](#1-what-this-project-is) |
 | Find which file does what | [2. Code](#2-code) |
 | Know where the weather data comes from | [3. Data sources](#3-data-sources) |
@@ -25,6 +26,29 @@ This is the master lookup file for anyone, human or AI, who works on this projec
 
 ---
 
+## Glossary
+
+Short definitions of words used in this guide:
+
+- **API**: a way for programs to ask another service for data. **REST** is the common "ask with a web address, get data back" style.
+- **WebSocket**: a connection that stays open so a server can push new data the moment it has it.
+- **UDP broadcast**: a message the Tempest hub sends to every device on the home network every few seconds. No internet is needed.
+- **Endpoint**: one web address of our API, like `/api/current`.
+- **ICAO code**: a 4-letter airport ID, like KDFW.
+- **METAR / TAF**: official airport weather reports (METAR, right now) and airport forecasts (TAF).
+- **Flight category (VFR/MVFR/IFR/LIFR)**: how good flying conditions are, based on cloud height and visibility.
+- **Density altitude**: how "high" the air feels to an airplane. Hot, humid air makes it higher, so planes perform worse.
+- **Skew-T**: a chart of temperature and moisture going up through the atmosphere.
+- **CAPE / lifted index**: measures of how much energy is available for thunderstorms.
+- **LCL**: the height where rising air forms cloud. We use it as the cloud-base estimate.
+- **SI units**: metric units (°C, m/s, mm, hPa). The database stores these.
+- **Docker / container**: a packaged copy of the app that runs the same way on any server.
+- **GHCR**: GitHub's storage for Docker images.
+- **PWA**: a website you can install on a phone like an app.
+- **PR (pull request)**: a proposed change on GitHub, reviewed before it's merged into `main`.
+
+---
+
 ## 1. What this project is
 
 **Weather Dash** is a website that runs on the owner's home server (Unraid, in Docker). It shows weather from the owner's **Tempest weather station**, plus forecasts and airport weather.
@@ -36,7 +60,7 @@ Who it's for:
 There are three pages:
 - **Home (`/`)**: a 3D picture of the current sky, today's numbers, a 3/7/10-day outlook, other cities, a radar and lightning map, history charts, and records.
 - **Aviation (`/aviation`)**: pilot-style numbers for the home station, an upper-air chart (Skew-T), and airport weather for KF46, KDAL and KDFW.
-- **Settings (`/settings`, the ⚙ link)**: change cities, airports, alert levels and refresh rates without touching files.
+- **Settings (`/settings`, the ⚙ link)**: change the station name, cities, airports, alert levels and refresh rates without touching files.
 
 Units everywhere: °F, knots (kt), inches of mercury (inHg), feet (ft), statute miles (SM), and inches of rain.
 
@@ -62,7 +86,7 @@ Open-Meteo, AWC, NWS ─┘        │
 | File | What it does | Change it when... |
 |---|---|---|
 | `config.py` | Reads every setting from environment variables or `.env` (the starting values). Also lists the built-in airports and their runways. | Adding a setting or a built-in airport |
-| `settings_store.py` | The list of settings shown on the Settings page (`FIELDS`), how each is checked, and saving edits in the database so they survive restarts. | Making a setting editable on the Settings page |
+| `settings_store.py` | The list of settings shown on the Settings page (`FIELDS`), how each is checked, and saving edits to `settings.json` so they survive restarts. | Making a setting editable on the Settings page |
 | `service.py` | The "brain." It holds the latest data, runs the background loops (polling, WebSocket, UDP), shapes the forecast, builds the plain-English summary, and decides alerts. | Changing behavior, alerts or the summary text |
 | `tempest.py` | Talks to Tempest: the REST client with the rate limiter, the WebSocket loop, and the UDP listener. | Changing how Tempest is contacted |
 | `external.py` | Talks to Open-Meteo, aviationweather.gov and the NWS, and decodes METARs. | Adding a new outside data source |
@@ -94,7 +118,7 @@ API endpoints (all in `main.py`; all return JSON):
 | `/api/airports`, `/api/places`, `/api/sounding`, `/api/alerts`, `/api/status` | What the names say |
 | `/api/settings` | `GET`: every editable setting with its value and default. `PUT`: save changes (sending `null` resets one to its default). |
 | `/api/geocode?q=` | City search for the Settings page (Open-Meteo geocoding) |
-| `/api/stream` | The live push stream. Event names: `current`, `wind`, `strike`, `forecast`, `alerts`, `places`, `airports` |
+| `/api/stream` | The live push stream. Event names: `current`, `wind`, `strike`, `precip_start`, `forecast`, `alerts`, `places`, `airports` |
 | `/healthz` | Docker health check |
 
 ### 2.3 Frontend files (`static/`)
@@ -195,11 +219,11 @@ The camera faces south. Add `?at=17:15` to the page address to preview the sky a
 There are two places to change settings:
 
 **1. The ⚙ Settings page (`/settings`): use this for everyday changes.**
-It covers other places (with a city search), airports, magnetic declination, alert levels, refresh rates, the REST budget, the history download length, and the live-feed switches.
-- Changes apply right away. Items tagged **restart** take effect the next time the container starts.
-- Edits are saved in the history database (the `meta` table, key `settings_overrides`), so they survive restarts and updates.
-- "Reset to default" goes back to the value from `.env`.
-- Optional: set `SETTINGS_PASSWORD` in `.env` to require a password before changes are saved.
+It covers the station name, other places (with a city search), airports, magnetic declination, alert levels, refresh rates, the REST budget, the history download length, and the live-feed switches.
+- Changes apply right away. A new refresh rate counts from the last refresh. Items tagged **restart** take effect the next time the container starts.
+- Edits are saved to `settings.json` next to the history database (on Unraid: `/mnt/user/appdata/weather-dash/settings.json`). They survive restarts and updates, and demo mode and real mode share them.
+- **A saved edit keeps winning over `.env`.** If you later change the same item in `.env`, nothing happens until you click "Reset to default" on the Settings page. Reset goes back to the `.env` value.
+- Optional: set `SETTINGS_PASSWORD` in `.env` to require a password before changes are **saved**. Anyone on the home network can still view the page.
 
 **2. The `.env` file (or the Unraid template): for secrets and startup-only items.**
 This sets the starting value for everything above, plus these items, which are **not** on the Settings page on purpose:
@@ -210,7 +234,7 @@ This sets the starting value for everything above, plus these items, which are *
 | `TEMPEST_STATION_ID` | Picks the station at startup |
 | `TZ` | Decides where "midnight" falls for daily totals. Changing it mid-history would mix days. |
 | `DB_PATH`, `PORT` | Where files live and which port to use; Docker needs these before the app starts |
-| `SETTINGS_PASSWORD` | Protects the Settings page itself |
+| `SETTINGS_PASSWORD` | Protects saving on the Settings page |
 | `DEMO_MODE`, `DEMO_WEATHER` | Testing only |
 
 The full list with comments is in `.env.example`. The real token is also stored as a GitHub Actions secret named `Tempest_token`, but the home server can't read that, so it needs its own copy in `.env`.
@@ -240,8 +264,8 @@ History is saved to `/data/weather.db` inside the container, which is the `DATA_
 
 ## 8. Testing
 
-- Run `python -m pytest -q`. The tests cover the formulas, METAR decoding, crosswinds, data shaping, alerts, backfill resume, the rate limiter and UDP filtering.
-- To check the pages: run with no token (demo mode), open both pages, and look at the browser console for errors. `DEMO_WEATHER=storm` shows rain, gusts and lightning.
+- Run `python -m pytest -q`. The tests cover the formulas, METAR decoding, crosswinds, data shaping, alerts, backfill resume, the rate limiter, UDP filtering, and settings checks/saving/reset.
+- To check the pages: run with no token (demo mode), open all three pages (Home, Aviation, Settings), and look at the browser console for errors. `DEMO_WEATHER=storm` shows rain, gusts and lightning.
 - When you add a formula or fix a bug, add a test for it in `tests/test_core.py`.
 
 ---
@@ -317,9 +341,9 @@ Ideas that fit this project. Agents: add new ones here, and suggest them to Zeke
 Newest first. **Add an entry for every push to `main`** (see the rules below).
 
 ### 2026-11-30 · Settings page and guide rules
-- Added the ⚙ **Settings page** (`/settings`): edit places (with city search), airports, alerts, refresh rates and feeds in the browser. Edits are saved in the database and survive restarts. Optional `SETTINGS_PASSWORD`.
-- New code: `app/settings_store.py`, `static/settings.html`, `static/js/settings.js`, and the `/api/settings` and `/api/geocode` endpoints. Refresh loops now reread their interval each cycle.
-- Guide: added the Future ideas list. Documentation is now required for changes that matter to users or future agents, rather than every push.
+- Added the ⚙ **Settings page** (`/settings`): edit the station name, places (with city search), airports, alerts, refresh rates and feeds in the browser. Edits are saved to `settings.json` and survive restarts. Optional `SETTINGS_PASSWORD`.
+- New code: `app/settings_store.py`, `static/settings.html`, `static/js/settings.js`, and the `/api/settings` and `/api/geocode` endpoints. Refresh loops wake up when their interval changes.
+- Guide: added the Glossary and the Future ideas list. Documentation is now required for changes that matter to users or future agents, rather than every push. A Fable 5.2 review found 8 bugs in the first version; all were fixed before merge.
 
 ### 2026-11-30 · Project guide added
 - Added this guide (`docs/PROJECT_GUIDE.md`), plus `CLAUDE.md` and `AGENTS.md`, which point agents here.

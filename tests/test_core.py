@@ -141,10 +141,9 @@ def test_udp_from_other_device_ignored():
 
 
 def test_settings_store_validate_persist_reset():
-    from app.db import History
     from app.settings_store import SettingsStore
     s = Settings()
-    db = History(os.path.join(tempfile.mkdtemp(), "set.db"), "America/Chicago", 180)
+    db = os.path.join(tempfile.mkdtemp(), "set.db")
     store = SettingsStore(s, db)
     changed, restart = store.update({"alert_gust_kt": 35, "airports": "kdal, KDFW", "backfill_days": 10})
     assert changed == {"alert_gust_kt", "airports", "backfill_days"} and restart
@@ -163,3 +162,16 @@ def test_settings_store_validate_persist_reset():
     # Reset goes back to the environment default
     store.update({"alert_gust_kt": None})
     assert s.alert_gust_kt == Settings().alert_gust_kt and "alert_gust_kt" not in store.overrides
+
+
+def test_settings_rejects_bad_numbers_and_types():
+    import pytest
+    from app.settings_store import validate
+    for bad in (float("inf"), "Infinity", "nan", 90.9, True, None):
+        with pytest.raises(ValueError):
+            validate("backfill_days", bad)
+    with pytest.raises(ValueError):
+        validate("home_name", ["a"])
+    with pytest.raises(ValueError):
+        validate("cities", [{"name": "A", "lat": 1, "lon": 1}, {"name": "a", "lat": 2, "lon": 2}])
+    assert validate("alert_gust_kt", "35") == 35.0

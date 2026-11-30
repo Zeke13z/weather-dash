@@ -69,7 +69,7 @@ async def get_settings():
         "info": {
             "token_set": bool(settings.tempest_token), "demo": settings.is_demo,
             "station": svc.station.as_dict(), "timezone": settings.timezone,
-            "db_path": svc.db.path,
+            "db_path": svc.db.path, "settings_file": str(svc.settings_store.path),
         },
     }
 
@@ -95,7 +95,8 @@ async def geocode(q: str = Query(..., min_length=2, max_length=80)):
     try:
         return await svc.ext.geocode(q)
     except Exception as exc:  # noqa: BLE001
-        raise HTTPException(status_code=502, detail=f"Search unavailable: {exc}") from None
+        logging.getLogger("geocode").warning("City search failed: %s", exc)
+        raise HTTPException(status_code=502, detail="City search is unavailable right now") from None
 
 
 @app.get("/api/status")

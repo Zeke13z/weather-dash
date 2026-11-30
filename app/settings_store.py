@@ -1,15 +1,20 @@
 """Settings that can be changed from the in-app Settings page.
 
 Values start from environment variables / .env (see config.py). Edits made on
-the Settings page are saved in the history database (meta table, key
-"settings_overrides") and win over the environment until reset. Secrets such as
-the Tempest token are deliberately NOT editable here.
+the Settings page are saved to settings.json next to the history database
+(e.g. /data/settings.json) and win over the environment until reset. The file is
+shared by demo and real mode, so settings made while trying the demo carry over.
+Secrets such as the Tempest token are deliberately NOT editable here.
 """
 from __future__ import annotations
 
 import copy
 import json
+import logging
+import math
+import os
 import re
+from pathlib import Path
 from typing import Any
 
 from .config import Place, Settings
@@ -58,7 +63,7 @@ FIELDS: list[dict[str, Any]] = [
 ]
 BY_KEY = {f["key"]: f for f in FIELDS}
 ICAO = re.compile(r"^[A-Z0-9]{3,4}$")
-META_KEY = "settings_overrides"
+log = logging.getLogger("settings")
 
 
 def _to_json(key: str, value: Any) -> Any:
@@ -78,15 +83,24 @@ def validate(key: str, raw: Any) -> Any:
             raise ValueError(f"{f['label']}: expected on/off")
         return raw
     if t in ("int", "float"):
+        if isinstance(raw, bool):
+            raise ValueError(f"{f['label']}: must be a number")
         try:
-            v = int(raw) if t == "int" else float(raw)
-        except (TypeError, ValueError):
+            num = float(raw)
+        except (TypeError, ValueError, OverflowError):
             raise ValueError(f"{f['label']}: must be a number") from None
-        if v != v or not (f["min"] <= v <= f["max"]):
+        if not math.isfinite(num):
+            raise ValueError(f"{f['label']}: must be a number")
+        if t == "int" and num != int(num):
+            raise ValueError(f"{f['label']}: must be a whole number")
+        v = int(num) if t == "int" else num
+        if not (f["min"] <= v <= f["max"]):
             raise ValueError(f"{f['label']}: must be between {f['min']} and {f['max']}")
         return v
     if t == "text":
-        v = str(raw or "").strip()
+        if raw is not None and not isinstance(raw, str):
+            raise ValueError(f"{f['label']}: must be text")
+        v = (raw or "").strip()
         if len(v) > 60:
             raise ValueError(f"{f['label']}: 60 characters max")
         return v or "Home"
@@ -108,6 +122,7 @@ def validate(key: str, raw: Any) -> Any:
         if not isinstance(raw, list) or len(raw) > 12:
             raise ValueError("Other places: up to 12 entries")
         out = []
+        seen = set()
         for c in raw:
             try:
                 name = str(c["name"]).strip()[:60]
@@ -116,21 +131,25 @@ def validate(key: str, raw: Any) -> Any:
                 raise ValueError("Each place needs a name, latitude and longitude") from None
             if not name or not (-90 <= lat <= 90) or not (-180 <= lon <= 180):
                 raise ValueError(f"'{name or '?'}': check the name and coordinates")
+            if name.lower() in seen:
+                raise ValueError(f"'{name}' is listed twice")
+            seen.add(name.lower())
             out.append(Place(name, lat, lon))
         return out
     raise ValueError(f"unsupported type {t}")
 
 
 class SettingsStore:
-    def __init__(self, settings: Settings, db):
+    def __init__(self, settings: Settings, db_path: str):
         self.s = settings
-        self.db = db
+        self.path = Path(db_path).with_name("settings.json")
         # What the environment / .env said, so "reset" can go back to it.
         self.defaults = {k: copy.deepcopy(getattr(settings, k)) for k in BY_KEY}
         self.overrides: dict[str, Any] = {}
         try:
-            saved = json.loads(db.get_meta(META_KEY) or "{}")
-        except json.JSONDecodeError:
+            saved = json.loads(self.path.read_text()) if self.path.is_file() else {}
+        except (OSError, json.JSONDecodeError) as exc:
+            log.warning("Ignoring unreadable %s: %s", self.path, exc)
             saved = {}
         for k, v in saved.items():
             if k in BY_KEY:
@@ -168,5 +187,11 @@ class SettingsStore:
                 self.overrides[k] = v
             changed.add(k)
             restart = restart or not BY_KEY[k]["live"]
-        self.db.set_meta(META_KEY, json.dumps({k: _to_json(k, v) for k, v in self.overrides.items()}))
+        self._save()
         return changed, restart
+
+    def _save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({k: _to_json(k, v) for k, v in self.overrides.items()}, indent=2))
+        os.replace(tmp, self.path)  # atomic, so a crash can't leave a half-written file

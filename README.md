@@ -7,7 +7,7 @@ A locally hosted dashboard for a Tempest weather station. It shows a live 3D sky
 - **Units**: °F, knots, inHg, feet, statute miles.
 - **Alerts**: lightning within 10 SM, freezing (now or forecast), high wind, and active NWS alerts for your location.
 - **Themes**: Auto (light while the sun is up, dark after civil twilight), Light or Dark.
-- **Settings page** (`/settings`, the ⚙ link): change places, airports, alert levels and refresh rates in the browser. No file editing or restart needed.
+- **Settings page** (`/settings`, the ⚙ link): change places, airports, alert levels and refresh rates in the browser, with no file editing. Most changes apply right away; a few marked "restart" apply the next time the container starts.
 
 ## Where the data comes from
 

@@ -192,6 +192,8 @@ class External:
                                {"name": q, "count": 8, "language": "en", "format": "json"})
         out = []
         for r in (data or {}).get("results", []) if isinstance(data, dict) else []:
+            if r.get("latitude") is None or r.get("longitude") is None:
+                continue
             region = r.get("admin1") or ""
             country = r.get("country_code") or ""
             label = ", ".join(x for x in (r.get("name"), region if country == "US" else country) if x)

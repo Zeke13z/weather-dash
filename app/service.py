@@ -59,7 +59,8 @@ class Service:
         self._cache: dict[str, tuple[Any, Any]] = {}
         # Saved edits from the Settings page override env defaults.
         from .settings_store import SettingsStore
-        self.settings_store = SettingsStore(settings, self.db)
+        self.account_name = "Home"  # name from the Tempest account (or "Demo Station")
+        self.settings_store = SettingsStore(settings, settings.db_path)
         if settings.home_name and settings.home_name != "Home":
             self.station.name = settings.home_name
         self.client = httpx.AsyncClient(follow_redirects=True)
@@ -83,6 +84,9 @@ class Service:
         self.errors: dict[str, str] = {}
         self.updated: dict[str, float] = {}
         self.subscribers: set[asyncio.Queue] = set()
+        self._wakes: dict[str, asyncio.Event] = {}
+        self._models_lock = asyncio.Lock()
+        self._airport_models: dict[str, dict] = {}
         self.tasks: list[asyncio.Task] = []
 
     # ---- pub/sub for Server-Sent Events -------------------------------------
@@ -175,30 +179,47 @@ class Service:
             return False
 
     async def _loop(self, fn, every, name: str) -> None:
-        """Run fn forever. `every` is seconds, or the name of a Settings field so a
-        change on the Settings page takes effect on the next cycle."""
+        """Run fn forever. `every` is seconds, or the name of a Settings field.
+        When that setting changes, apply_settings() wakes the loop so the new
+        interval counts from the last run instead of after the old sleep ends."""
+        wake = self._wakes.setdefault(name, asyncio.Event())
         while True:
+            last = time.monotonic()
             if await self._safe(fn(), name):
                 self.updated[name] = time.time()
-            interval = getattr(self.s, every) if isinstance(every, str) else every
-            await asyncio.sleep(max(5, int(interval)))
+            while True:
+                interval = getattr(self.s, every) if isinstance(every, str) else every
+                remaining = last + max(5, int(interval)) - time.monotonic()
+                if remaining <= 0:
+                    break
+                try:
+                    await asyncio.wait_for(wake.wait(), remaining)
+                    wake.clear()  # interval changed: recompute the remaining time
+                except asyncio.TimeoutError:
+                    break
 
     def apply_settings(self, changed: set[str]) -> None:
         """React to edits from the Settings page without a restart."""
-        if "home_name" in changed and self.s.home_name:
-            self.station.name = self.s.home_name
+        if "home_name" in changed:
+            self.station.name = (self.s.home_name if self.s.home_name and self.s.home_name != "Home"
+                                 else self.account_name)
         if "rest_budget_per_min" in changed:
             self.limiter.set_rate(self.s.rest_budget_per_min)
-        if changed & {"cities", "airports"}:
-            self._airport_models = {}
+        if any(k.endswith("_poll_seconds") for k in changed):
+            for ev in self._wakes.values():
+                ev.set()
+        if changed & {"cities", "airports", "mag_declination"}:
+            self.tasks = [t for t in self.tasks if not t.done()]
             self.tasks.append(asyncio.create_task(self._refresh_places()))
         self._cache.pop("current", None)
         self.publish("alerts", self.alerts())
 
     async def _refresh_places(self) -> None:
-        await self._safe(self.poll_models(), "open-meteo")
+        models_ok = await self._safe(self.poll_models(), "open-meteo")
         if self.s.is_demo:
-            self.places, self.airports = [], []
+            if not models_ok:
+                self.places = []
+            self.airports = []
             self.mock.install_synthetic_externals()
             self.publish("places", self.places)
             self.publish("airports", self.airports)
@@ -215,7 +236,8 @@ class Service:
         chosen = next((st for st in stations if st.get("station_id") == self.station.station_id), stations[0])
         st = self.station
         st.station_id = chosen["station_id"]
-        st.name = self.s.home_name if self.s.home_name != "Home" else chosen.get("public_name") or chosen.get("name") or "Home"
+        self.account_name = chosen.get("public_name") or chosen.get("name") or "Home"
+        st.name = self.s.home_name if self.s.home_name != "Home" else self.account_name
         st.lat = chosen.get("latitude", st.lat)
         st.lon = chosen.get("longitude", st.lon)
         st.timezone = chosen.get("timezone") or st.timezone
@@ -328,15 +350,20 @@ class Service:
         return out
 
     async def poll_models(self) -> None:
-        coords = [(self.station.lat, self.station.lon)]
-        coords += [(c.lat, c.lon) for c in self.s.cities]
-        coords += [(a.lat, a.lon) for a in self.airport_defs() if a.lat]
-        results = await self.ext.places(coords)
-        if results:
-            self.home_model = results[0]
-            n = len(self.s.cities)
-            self.places = [{"name": c.name, **r} for c, r in zip(self.s.cities, results[1:1 + n])]
-            self._airport_models = {a.icao: r for a, r in zip([a for a in self.airport_defs() if a.lat], results[1 + n:])}
+        # Snapshot the lists and serialise calls: a Settings save can change them
+        # while a request is in flight, which would pair names with wrong results.
+        async with self._models_lock:
+            cities = list(self.s.cities)
+            apts = [a for a in self.airport_defs() if a.lat]
+            coords = [(self.station.lat, self.station.lon)]
+            coords += [(c.lat, c.lon) for c in cities]
+            coords += [(a.lat, a.lon) for a in apts]
+            results = await self.ext.places(coords)
+            if results:
+                self.home_model = results[0]
+                n = len(cities)
+                self.places = [{"name": c.name, **r} for c, r in zip(cities, results[1:1 + n])]
+                self._airport_models = {a.icao: r for a, r in zip(apts, results[1 + n:])}
         try:
             self.sounding = await self.ext.sounding(self.station.lat, self.station.lon)
             self.errors.pop("sounding", None)
