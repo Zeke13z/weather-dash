@@ -13,7 +13,8 @@ function renderStation() {
   if (!c) return;
   const elev = S.station.elev_ft;
   const isa = 15 - 1.98 * (elev / 1000);
-  const oatC = (c.temp_f - 32) * 5 / 9;
+  const toC = (f) => (Number.isFinite(f) ? (f - 32) * 5 / 9 : null);
+  const oatC = toC(c.temp_f);
   const gf = c.gust_kt && c.wind_kt ? c.gust_kt - c.wind_kt : null;
   const rhoStd = 1.225;
   $("#stn-title").textContent = `${S.station.name} · surface`;
@@ -24,9 +25,9 @@ function renderStation() {
     kv("Station pressure", `${fmt.inhg(c.station_inhg)} inHg`),
     kv("Pressure altitude", `${fmt.ft(c.pressure_alt_ft)} ft`),
     kv("Density altitude", `${fmt.ft(c.density_alt_ft)} ft`, "Moist-air density altitude (NWS formula)"),
-    kv("DA above field", `${fmt.signed((c.density_alt_ft ?? 0) - elev, 0)} ft`),
-    kv("ISA deviation", `${fmt.signed(oatC - isa, 1)} °C`),
-    kv("Temp / dew", `${fmt.n(oatC, 1)} / ${fmt.n((c.dew_f - 32) * 5 / 9, 1)} °C`),
+    kv("DA above field", c.density_alt_ft == null ? "--" : `${fmt.signed(c.density_alt_ft - elev, 0)} ft`),
+    kv("ISA deviation", oatC == null ? "--" : `${fmt.signed(oatC - isa, 1)} °C`),
+    kv("Temp / dew", `${fmt.n(oatC, 1)} / ${fmt.n(toC(c.dew_f), 1)} °C`),
     kv("Spread", `${fmt.n(c.spread_f, 1)} °F`),
     kv("Est. cloud base", `${fmt.ft(c.cloud_base_ft)} ft AGL`, "Lifted condensation level from the temperature/dew point spread (~125 m per °C)"),
     kv("Wind", wind),

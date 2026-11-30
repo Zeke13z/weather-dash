@@ -55,11 +55,12 @@ export class WeatherMap {
     try {
       const r = await fetch("https://api.rainviewer.com/public/weather-maps.json");
       const data = await r.json();
+      // Free tier: past frames, colour scheme 2, tiles up to zoom 7 (Leaflet upscales beyond).
       const frames = [...(data.radar?.past || []), ...(data.radar?.nowcast || [])];
       this.radarLayers.forEach((l) => this.map.removeLayer(l));
       this.radarFrames = frames;
-      this.radarLayers = frames.map((f) => L.tileLayer(`${data.host}${f.path}/256/{z}/{x}/{y}/4/1_1.png`, {
-        opacity: 0, zIndex: 5, maxNativeZoom: 10, maxZoom: 18 }));
+      this.radarLayers = frames.map((f) => L.tileLayer(`${data.host}${f.path}/256/{z}/{x}/{y}/2/1_1.png`, {
+        opacity: 0, zIndex: 5, maxNativeZoom: 7, maxZoom: 18 }));
       this.radarLayers.forEach((l) => l.addTo(this.map));
       this.radarIdx = Math.max(0, (data.radar?.past || []).length - 1);
       this._showRadar();

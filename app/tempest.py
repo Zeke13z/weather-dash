@@ -30,7 +30,9 @@ class RateLimiter:
 
     def __init__(self, per_minute: int):
         self.capacity = max(1, per_minute)
-        self.tokens = float(self.capacity)
+        # Start with a small burst, not a full bucket, so the first minute can't
+        # exceed the per-minute cap (full bucket + refill would allow ~2x).
+        self.tokens = float(min(5, self.capacity))
         self.rate = self.capacity / 60.0
         self.updated = time.monotonic()
         self.lock = asyncio.Lock()
@@ -49,6 +51,11 @@ class RateLimiter:
                     self.used = [t for t in self.used if t > cutoff]
                     return
                 await asyncio.sleep((1 - self.tokens) / self.rate)
+
+    def drain(self) -> None:
+        """Called on a 429: spend the bucket so we back off as a whole."""
+        self.tokens = 0.0
+        self.updated = time.monotonic()
 
     def last_minute(self) -> int:
         cutoff = time.time() - 60
@@ -72,6 +79,7 @@ class TempestRest:
                 log.warning("Tempest REST %s failed: %s", path, type(exc).__name__)
             else:
                 if r.status_code == 429 or (r.status_code == 401 and "rate" in r.text.lower()):
+                    self.limiter.drain()
                     log.warning("Tempest rate limited on %s; backing off %.0fs", path, backoff)
                 elif r.status_code >= 500:
                     log.warning("Tempest %s returned %s", path, r.status_code)

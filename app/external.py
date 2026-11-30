@@ -75,6 +75,8 @@ class External:
     async def _get(self, url: str, params: dict) -> Any:
         r = await self.client.get(url, params=params, headers=self.headers, timeout=30)
         r.raise_for_status()
+        if r.status_code == 204 or not r.content.strip():
+            return []  # aviationweather.gov answers 204 when nothing matches
         return r.json()
 
     # ---- Open-Meteo ---------------------------------------------------------
@@ -207,15 +209,15 @@ class External:
     # ---- NWS ----------------------------------------------------------------
 
     async def nws_alerts(self, lat: float, lon: float) -> list[dict]:
-        data = await self._get(f"{NWS}/alerts/active", {"point": f"{lat:.4f},{lon:.4f}"})
+        data = await self._get(f"{NWS}/alerts/active", {"point": f"{lat:.4f},{lon:.4f}", "status": "actual"})
         alerts = []
-        for f in data.get("features", []):
+        for f in (data or {}).get("features", []) if isinstance(data, dict) else []:
             p = f.get("properties", {})
             alerts.append({
                 "id": p.get("id"), "event": p.get("event"), "headline": p.get("headline"),
                 "severity": p.get("severity"), "urgency": p.get("urgency"),
                 "description": p.get("description"), "instruction": p.get("instruction"),
-                "effective": p.get("effective"), "expires": p.get("expires") or p.get("ends"),
+                "effective": p.get("effective"), "expires": p.get("ends") or p.get("expires"),
                 "area": p.get("areaDesc"), "source": "NWS", "geometry": f.get("geometry"),
             })
         return alerts

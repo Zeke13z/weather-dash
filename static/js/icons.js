@@ -31,6 +31,7 @@ const defs = (id) => `
 
 const drops = (n = 3, color = "#3d8ef0") => Array.from({ length: n }, (_, i) =>
   `<line x1="${24 + i * 9}" y1="53" x2="${21 + i * 9}" y2="61" stroke="${color}" stroke-width="3" stroke-linecap="round"/>`).join("");
+const flake = (x, y) => `<g transform="translate(${x} ${y})" stroke="#9cc6f5" stroke-width="2" stroke-linecap="round"><line x1="-3" y1="0" x2="3" y2="0"/><line x1="-1.5" y1="-2.6" x2="1.5" y2="2.6"/><line x1="-1.5" y1="2.6" x2="1.5" y2="-2.6"/></g>`;
 const flakes = () => [24, 33, 42].map((x, i) =>
   `<g transform="translate(${x} ${56 + (i % 2) * 3})" stroke="#9cc6f5" stroke-width="2" stroke-linecap="round"><line x1="-3" y1="0" x2="3" y2="0"/><line x1="-1.5" y1="-2.6" x2="1.5" y2="2.6"/><line x1="-1.5" y1="2.6" x2="1.5" y2="-2.6"/></g>`).join("");
 const bolt = () => `<path d="M34 46l-7 10h6l-3 8 10-12h-6l3-6z" fill="#ffd23c" stroke="#e0a800" stroke-width="1"/>`;
@@ -47,11 +48,12 @@ export function icon(name, isDay = true, label = "") {
     case "fog": body = `${cloud(0, -8, 1, id)}<g stroke="#9aa6ba" stroke-width="3" stroke-linecap="round"><line x1="14" y1="50" x2="50" y2="50"/><line x1="18" y1="57" x2="46" y2="57"/></g>`; break;
     case "drizzle": body = `${cloud(0, -6, 1, id)}${drops(2)}`; break;
     case "rain": body = `${cloud(0, -6, 1, id, true)}${drops(3)}`; break;
-    case "sleet": body = `${cloud(0, -6, 1, id)}${drops(1)}${flakes().slice(0, 300)}`; break;
+    case "sleet": body = `${cloud(0, -6, 1, id)}${drops(1)}${flake(42, 57)}`; break;
     case "snow": body = `${cloud(0, -6, 1, id)}${flakes()}`; break;
     case "thunderstorm": body = `${cloud(0, -8, 1, id, true)}${bolt()}${drops(1)}`; break;
     case "windy": body = `<g fill="none" stroke="#8fa0b8" stroke-width="3" stroke-linecap="round"><path d="M10 26h28a6 6 0 1 0-6-6"/><path d="M10 36h38a6 6 0 1 1-6 6"/><path d="M10 46h18"/></g>`; break;
     default: body = cloud(0, 0, 1, id);
   }
-  return `<svg class="wicon" viewBox="0 0 64 64" role="img" aria-label="${label || name}">${defs(id)}${body}</svg>`;
+  const aria = String(label || name).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  return `<svg class="wicon" viewBox="0 0 64 64" role="img" aria-label="${aria}">${defs(id)}${body}</svg>`;
 }

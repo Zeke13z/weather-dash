@@ -36,6 +36,7 @@ class Station:
         self.name = s.home_name
         self.station_id: Optional[int] = int(s.station_id) if s.station_id.isdigit() else None
         self.device_id: Optional[int] = None
+        self.serial: Optional[str] = None
         self.lat = s.home_lat
         self.lon = s.home_lon
         self.elev_m = s.home_elev_m
@@ -51,7 +52,11 @@ class Service:
     def __init__(self, settings: Settings):
         self.s = settings
         self.station = Station(settings)
-        self.db = History(settings.db_path, settings.timezone, settings.home_elev_m)
+        db_path = settings.db_path
+        if settings.is_demo and db_path.endswith(".db"):
+            db_path = db_path[:-3] + ".demo.db"
+        self.db = History(db_path, settings.timezone, settings.home_elev_m)
+        self._cache: dict[str, tuple[Any, Any]] = {}
         self.client = httpx.AsyncClient(follow_redirects=True)
         self.limiter = RateLimiter(settings.rest_budget_per_min)
         self.rest = TempestRest(settings.tempest_token, self.limiter, self.client) if settings.tempest_token else None
@@ -104,7 +109,8 @@ class Service:
             self.tasks.append(asyncio.create_task(self.mock.run()))
         else:
             self.tasks.append(asyncio.create_task(self._tempest_boot()))
-        if self.s.use_udp:
+        self.udp = None
+        if self.s.use_udp and not self.s.is_demo:
             self.udp = await udp_listener(self.s.udp_port, self.handle_message)
         self.tasks.append(asyncio.create_task(self._loop(self.poll_models, self.s.openmeteo_poll_seconds, "open-meteo")))
         self.tasks.append(asyncio.create_task(self._loop(self.poll_aviation, self.s.metar_poll_seconds, "aviation")))
@@ -141,26 +147,32 @@ class Service:
     async def stop(self) -> None:
         for t in self.tasks:
             t.cancel()
+        await asyncio.gather(*self.tasks, return_exceptions=True)
+        if self.udp:
+            self.udp.close()
         await self.client.aclose()
+        self.db.conn.close()
 
     def _ws_status(self, status: str) -> None:
         self.ws_status = status
 
-    async def _safe(self, coro, name: str) -> None:
+    async def _safe(self, coro, name: str) -> bool:
         try:
             await coro
             self.errors.pop(name, None)
+            return True
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001
             msg = str(exc).replace(self.s.tempest_token, "***") if self.s.tempest_token else str(exc)
             self.errors[name] = msg
             log.warning("%s failed: %s", name, msg)
+            return False
 
     async def _loop(self, fn, every: int, name: str) -> None:
         while True:
-            await self._safe(fn(), name)
-            self.updated[name] = time.time()
+            if await self._safe(fn(), name):
+                self.updated[name] = time.time()
             await asyncio.sleep(max(5, every))
 
     # ---- Tempest ------------------------------------------------------------
@@ -181,6 +193,9 @@ class Service:
         for dev in chosen.get("devices", []):
             if dev.get("device_type") == "ST":
                 st.device_id = dev["device_id"]
+                st.serial = dev.get("serial_number")
+        if not st.device_id:
+            log.warning("Station %s has no Tempest (ST) device; only the forecast will work", st.station_id)
         self.db.set_location(st.timezone, st.elev_m)
         log.info("Using station %s (%s), device %s", st.station_id, st.name, st.device_id)
 
@@ -189,28 +204,40 @@ class Service:
         the app last ran. One REST call per day, paced by the shared limiter."""
         if not self.station.device_id:
             return
-        latest = self.db.latest_ts()
-        now = int(time.time())
-        if latest:
-            days_back = min(self.s.backfill_days, int((now - latest) / 86400) + 1)
-        else:
-            days_back = self.s.backfill_days
-        for offset in range(days_back, -1, -1):
+        # Days already fetched completely are remembered, so a restart (or a day
+        # that failed) resumes where it left off instead of being skipped forever.
+        done = set(json.loads(self.db.get_meta("backfill_done") or "[]"))
+        tz = self._tz()
+        today = datetime.now(tz).date()
+        failed = 0
+        for offset in range(self.s.backfill_days, -1, -1):
+            day = (today - timedelta(days=offset)).isoformat()
+            # Today and yesterday are always refetched to close gaps from downtime.
+            if day in done and offset > 1:
+                continue
             try:
                 data = await self.rest.device_obs(self.station.device_id, day_offset=offset)
             except Exception as exc:  # noqa: BLE001
-                log.warning("Backfill day_offset=%s failed: %s", offset, exc)
+                failed += 1
+                log.warning("Backfill %s failed: %s", day, str(exc).replace(self.s.tempest_token, "***"))
                 continue
             added = self.db.add_obs(data.get("obs") or [])
             if added:
-                log.info("Backfilled %s observations (day_offset=%s)", added, offset)
-        self.db.set_meta("backfilled_at", str(now))
+                log.info("Backfilled %s observations for %s", added, day)
+            if offset > 1:
+                done.add(day)
+                self.db.set_meta("backfill_done", json.dumps(sorted(done)))
+        self._cache.pop("records", None)
+        if failed:
+            raise RuntimeError(f"{failed} day(s) failed to backfill; they will be retried on next start")
 
     async def poll_obs(self) -> None:
         """REST fallback. Tempest makes one full observation per minute, so polling
         faster than that returns the same record; when the WebSocket or UDP feed
         is live we skip the call entirely and save the budget."""
-        if time.time() - self.last_obs_at < 150:
+        if not self.station.device_id:
+            return
+        if self.last_obs and time.time() - self.last_obs[0] < 150:
             return
         data = await self.rest.device_obs(self.station.device_id)
         obs = data.get("obs") or []
@@ -225,6 +252,11 @@ class Service:
         kind = msg.get("type")
         source = msg.get("_source", "")
         if source == "udp":
+            # Only trust packets from our own device (other hubs may share the LAN),
+            # and only once discovery has set the station's time zone and elevation.
+            sn = msg.get("serial_number")
+            if not self.station.serial or (sn and sn != self.station.serial):
+                return
             self.udp_active = True
             self.last_udp_at = time.time()
         if kind == "obs_st":
@@ -247,7 +279,7 @@ class Service:
         if not ob:
             return
         self.db.add_obs([ob])
-        if self.last_obs is None or ob[0] >= self.last_obs[0]:
+        if self.last_obs is None or ob[0] > self.last_obs[0]:
             self.last_obs = list(ob)
             self.last_obs_source = source
             self.last_obs_at = time.time()
@@ -277,27 +309,40 @@ class Service:
             self._airport_models = {a.icao: r for a, r in zip([a for a in self.airport_defs() if a.lat], results[1 + n:])}
         try:
             self.sounding = await self.ext.sounding(self.station.lat, self.station.lon)
+            self.errors.pop("sounding", None)
         except Exception as exc:  # noqa: BLE001
             self.errors["sounding"] = str(exc)
         self.publish("places", self.places)
 
     async def poll_aviation(self) -> None:
         ids = self.s.airports
-        metars, tafs = {}, {}
         try:
             metars = await self.ext.metars(ids)
+            self.errors.pop("metar", None)
         except Exception as exc:  # noqa: BLE001
             self.errors["metar"] = str(exc)
+            return  # keep the last good METARs rather than blanking every airport
         try:
             tafs = await self.ext.tafs(ids)
+            self.errors.pop("taf", None)
+            self._tafs = tafs
         except Exception as exc:  # noqa: BLE001
             self.errors["taf"] = str(exc)
+            tafs = getattr(self, "_tafs", {})
         if not metars and self.s.is_demo and self.airports:
             return  # keep the simulated METARs when offline in demo mode
         models = getattr(self, "_airport_models", {})
         out = []
         for a in self.airport_defs():
             history = metars.get(a.icao, [])
+            if history and not a.lat:
+                # Airport not in the built-in list: take position/elevation from the METAR.
+                m0 = history[0]
+                try:
+                    a = Airport(a.icao, m0.get("name") or a.icao, float(m0.get("lat") or 0),
+                                float(m0.get("lon") or 0), float(m0.get("elev") or 0) * 3.28084, [])
+                except (TypeError, ValueError):
+                    pass
             decoded = decode_metar(history[0], a.elev_ft) if history else None
             runways = []
             if decoded and decoded["wind_dir"] is not None and decoded["wind_kt"] is not None:
@@ -340,9 +385,29 @@ class Service:
         return ZoneInfo(self.station.timezone)
 
     def current(self) -> Optional[dict]:
-        ob = self.last_obs
-        if not ob:
+        """Memoized per observation (and per 30 s so 'age' fields stay fresh);
+        it's called by forecast(), alerts() and every API request."""
+        if not self.last_obs:
             return None
+        key = (self.last_obs[0], int(time.time() // 30), self.rapid and self.rapid.get("ts"))
+        hit = self._cache.get("current")
+        if hit and hit[0] == key:
+            return hit[1]
+        val = self._current()
+        self._cache["current"] = (key, val)
+        return val
+
+    def records(self, compute) -> Any:
+        """Records scan all history, so cache them for 10 minutes."""
+        hit = self._cache.get("records")
+        if hit and time.time() - hit[0] < 600:
+            return hit[1]
+        val = compute()
+        self._cache["records"] = (time.time(), val)
+        return val
+
+    def _current(self) -> Optional[dict]:
+        ob = self.last_obs
 
         def g(i):
             return ob[i] if len(ob) > i else None
@@ -519,17 +584,21 @@ class Service:
         cur = self.current()
         # Lightning: any strike within range during the window.
         window_start = int(now - s.alert_lightning_minutes * 60)
-        strikes = [x for x in self.db.strikes_since(window_start)
-                   if (wx.km_to_sm(x["distance_km"]) or 99) <= s.alert_lightning_sm]
+        def near(km):
+            return km is not None and wx.km_to_sm(km) <= s.alert_lightning_sm
+
+        strikes = [{**x, "n": 1} for x in self.db.strikes_since(window_start) if near(x["distance_km"])]
         if not strikes:
             rows = self.db.conn.execute(
-                "SELECT ts, strike_dist_km FROM obs WHERE ts >= ? AND strike_count > 0", (window_start,)).fetchall()
-            strikes = [{"ts": r["ts"], "distance_km": r["strike_dist_km"]} for r in rows
-                       if (wx.km_to_sm(r["strike_dist_km"]) or 99) <= s.alert_lightning_sm]
+                "SELECT ts, strike_dist_km, strike_count FROM obs WHERE ts >= ? AND strike_count > 0",
+                (window_start,)).fetchall()
+            strikes = [{"ts": r["ts"], "distance_km": r["strike_dist_km"], "n": r["strike_count"]} for r in rows
+                       if near(r["strike_dist_km"])]
         if strikes:
-            closest = min(wx.km_to_sm(x["distance_km"]) or 0 for x in strikes)
+            closest = min(wx.km_to_sm(x["distance_km"]) for x in strikes)
+            total = sum(x["n"] for x in strikes)
             out.append({"id": "lightning", "event": "Lightning nearby", "severity": "Severe", "kind": "lightning",
-                        "headline": f"{len(strikes)} strike(s) within {s.alert_lightning_sm:g} SM in the last "
+                        "headline": f"{total} strike(s) within {s.alert_lightning_sm:g} SM in the last "
                                     f"{s.alert_lightning_minutes} min. Closest {closest:.0f} SM.",
                         "source": "Tempest"})
         if cur and cur.get("temp_f") is not None and cur["temp_f"] <= s.alert_freeze_f:

@@ -164,9 +164,14 @@ const ALERT_ICON = {
 };
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 export { esc };
+let lastAlerts = "";
 export function renderAlerts(list) {
   const el = $("#alerts");
   if (!el) return;
+  // Re-rendering would collapse an open "Details"; skip when nothing changed.
+  const key = JSON.stringify(list || []);
+  if (key === lastAlerts) return;
+  lastAlerts = key;
   el.innerHTML = (list || []).map((a) => `
     <div class="alert" data-sev="${esc(a.severity || "Unknown")}" role="alert">
       <span class="icon">${ALERT_ICON[a.kind] || ALERT_ICON.nws}</span>

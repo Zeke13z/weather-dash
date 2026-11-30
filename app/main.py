@@ -17,6 +17,9 @@ from .config import settings
 from .service import Service
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+# httpx logs every request URL at INFO, and Tempest REST URLs carry the token.
+for _name in ("httpx", "httpcore", "websockets"):
+    logging.getLogger(_name).setLevel(logging.WARNING)
 STATIC = Path(__file__).resolve().parent.parent / "static"
 
 svc = Service(settings)
@@ -138,6 +141,10 @@ def _daily_view(d: dict) -> dict:
 
 
 def records_view() -> dict:
+    return svc.records(_records_view)
+
+
+def _records_view() -> dict:
     r = svc.db.records()
     if not r.get("days"):
         return r

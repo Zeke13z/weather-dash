@@ -84,3 +84,57 @@ def test_service_ingest_and_forecast_shaping():
     assert f["source"] == "tempest" and f["daily"][0]["icon"] == "rain" and f["now"]["is_day"] == 0
     kinds = {a["kind"] for a in svc.alerts()}
     assert "lightning" in kinds
+
+
+def test_rate_limiter_first_minute_stays_under_cap():
+    from app.tempest import RateLimiter
+    lim = RateLimiter(90)
+    assert lim.tokens <= 5  # no full-bucket burst on top of the refill
+
+
+def test_backfill_resumes_after_restart():
+    from app.service import Service
+
+    class FakeRest:
+        def __init__(self):
+            self.calls = []
+
+        async def device_obs(self, device_id, day_offset=None):
+            self.calls.append(day_offset)
+            if day_offset == 3:
+                raise RuntimeError("boom")
+            return {"obs": []}
+
+    s = Settings()
+    s.tempest_token = "x"
+    s.backfill_days = 5
+    s.db_path = os.path.join(tempfile.mkdtemp(), "bf.db")
+    svc = Service(s)
+    svc.station.device_id = 1
+    svc.rest = FakeRest()
+    try:
+        asyncio.run(svc.backfill())
+    except RuntimeError:
+        pass
+    assert svc.rest.calls == [5, 4, 3, 2, 1, 0]
+    svc.rest = FakeRest()
+    try:
+        asyncio.run(svc.backfill())
+    except RuntimeError:
+        pass
+    # Completed days are skipped; the failed day and today/yesterday are retried.
+    assert svc.rest.calls == [3, 1, 0]
+
+
+def test_udp_from_other_device_ignored():
+    from app.service import Service
+    s = Settings()
+    s.tempest_token = "x"
+    s.db_path = os.path.join(tempfile.mkdtemp(), "udp.db")
+    svc = Service(s)
+    svc.station.serial = "ST-0001"
+    ob = [int(time.time()), 1, 2, 3, 200, 3, 990, 18, 60, 0, 0, 0, 0, 0, 0, 0, 2.6, 1]
+    asyncio.run(svc.handle_message({"type": "obs_st", "serial_number": "ST-9999", "obs": [ob], "_source": "udp"}))
+    assert svc.last_obs is None
+    asyncio.run(svc.handle_message({"type": "obs_st", "serial_number": "ST-0001", "obs": [ob], "_source": "udp"}))
+    assert svc.last_obs is not None

@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS obs (
     battery REAL, interval_min REAL
 );
 CREATE INDEX IF NOT EXISTS obs_local_date ON obs(local_date);
+CREATE INDEX IF NOT EXISTS obs_strikes ON obs(ts) WHERE strike_count > 0;
 CREATE TABLE IF NOT EXISTS strikes (
     ts INTEGER NOT NULL,
     distance_km REAL,
