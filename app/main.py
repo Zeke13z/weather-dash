@@ -1,0 +1,228 @@
+"""HTTP API + static dashboard."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from fastapi import FastAPI, Query, Request
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import wx
+from .config import settings
+from .service import Service
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+STATIC = Path(__file__).resolve().parent.parent / "static"
+
+svc = Service(settings)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    await svc.start()
+    yield
+    await svc.stop()
+
+
+app = FastAPI(title="Weather Dash", lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+
+@app.middleware("http")
+async def no_cache_html(request: Request, call_next):
+    resp = await call_next(request)
+    if request.url.path.startswith("/api/") or request.url.path in ("/", "/aviation"):
+        resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.get("/")
+async def home():
+    return FileResponse(STATIC / "index.html")
+
+
+@app.get("/aviation")
+async def aviation():
+    return FileResponse(STATIC / "aviation.html")
+
+
+@app.get("/api/status")
+async def status():
+    return svc.status()
+
+
+@app.get("/api/bootstrap")
+async def bootstrap():
+    """Everything a page needs on first load, in one request."""
+    return {
+        "status": svc.status(), "station": svc.station.as_dict(), "current": svc.current(),
+        "rapid": svc.rapid, "forecast": svc.forecast(), "alerts": svc.alerts(),
+        "places": svc.places, "airports": svc.airports, "records": records_view(),
+        "units": {"temp": "°F", "wind": "kt", "pressure": "inHg", "rain": "in", "distance": "SM", "altitude": "ft"},
+        "thresholds": {"lightning_sm": settings.alert_lightning_sm, "gust_kt": settings.alert_gust_kt,
+                       "freeze_f": settings.alert_freeze_f},
+    }
+
+
+@app.get("/api/current")
+async def current():
+    return {"current": svc.current(), "rapid": svc.rapid}
+
+
+@app.get("/api/forecast")
+async def forecast():
+    return svc.forecast()
+
+
+@app.get("/api/places")
+async def places():
+    return svc.places
+
+
+@app.get("/api/airports")
+async def airports():
+    return svc.airports
+
+
+@app.get("/api/sounding")
+async def sounding():
+    return svc.sounding or {"profiles": []}
+
+
+@app.get("/api/alerts")
+async def alerts():
+    return svc.alerts()
+
+
+def _series_point(r: dict) -> dict:
+    return {
+        "t": r["t"], "temp_f": wx.c_to_f(r["temp_c"]), "dew_f": wx.c_to_f(r["dew_c"]), "rh": r["rh"],
+        "slp_inhg": wx.mb_to_inhg(r["slp_mb"]), "station_inhg": wx.mb_to_inhg(r["station_mb"]),
+        "wind_kt": wx.ms_to_kt(r["wind_avg"]), "gust_kt": wx.ms_to_kt(r["wind_gust"]),
+        "rain_in": wx.mm_to_in(r["rain_mm"]), "solar": r["solar"], "uv": r["uv"], "strikes": r["strikes"],
+        "density_alt_ft": wx.density_altitude_ft(r["station_mb"], r["temp_c"], r["dew_c"]),
+        "altimeter_inhg": wx.mb_to_inhg(wx.altimeter_setting_mb(r["station_mb"], svc.station.elev_m)),
+        "spread_f": None if r["temp_c"] is None or r["dew_c"] is None else (r["temp_c"] - r["dew_c"]) * 9 / 5,
+    }
+
+
+@app.get("/api/history")
+async def history(hours: float = Query(24, gt=0, le=24 * 400)):
+    end = int(time.time())
+    start = end - int(hours * 3600)
+    # Aim for ~300-600 points regardless of range.
+    bucket = max(60, int(hours * 3600 / 400) // 60 * 60)
+    rows = svc.db.series(start, end, bucket)
+    return {"bucket_s": bucket, "points": [_series_point(r) for r in rows]}
+
+
+@app.get("/api/daily")
+async def daily(days: int = Query(30, gt=0, le=3660)):
+    start = (datetime.now(svc._tz()) - timedelta(days=days)).strftime("%Y-%m-%d")
+    return [_daily_view(d) for d in svc.db.daily(start_date=start)]
+
+
+def _daily_view(d: dict) -> dict:
+    return {
+        "date": d["local_date"], "high_f": wx.c_to_f(d["tmax"]), "low_f": wx.c_to_f(d["tmin"]),
+        "avg_f": wx.c_to_f(d["tavg"]), "gust_kt": wx.ms_to_kt(d["gust_max"]),
+        "wind_kt": wx.ms_to_kt(d["wind_avg"]), "rain_in": wx.mm_to_in(d["rain_mm"]),
+        "strikes": d["strikes"], "p_min_inhg": wx.mb_to_inhg(d["pmin"]), "p_max_inhg": wx.mb_to_inhg(d["pmax"]),
+        "uv_max": d["uv_max"], "samples": d["n"],
+    }
+
+
+def records_view() -> dict:
+    r = svc.db.records()
+    if not r.get("days"):
+        return r
+
+    def conv(key, fn):
+        v = r.get(key)
+        return None if not v else {"value": fn(v["value"]), "date": v["date"]}
+
+    month_day = datetime.now(svc._tz()).strftime("%m-%d")
+    this_day = [_daily_view(d) for d in svc.db.on_this_day(month_day)]
+    return {
+        "days": r["days"], "since": r["since"],
+        "high_f": conv("high", wx.c_to_f), "low_f": conv("low", wx.c_to_f),
+        "gust_kt": conv("gust", wx.ms_to_kt), "rain_day_in": conv("rain_day", wx.mm_to_in),
+        "strikes_day": conv("strikes_day", lambda v: v),
+        "pressure_high_inhg": conv("pressure_high", wx.mb_to_inhg),
+        "pressure_low_inhg": conv("pressure_low", wx.mb_to_inhg),
+        "uv": conv("uv", lambda v: v),
+        "ytd_rain_in": wx.mm_to_in(r["ytd_rain_mm"]), "mtd_rain_in": wx.mm_to_in(r["mtd_rain_mm"]),
+        "total_rain_in": wx.mm_to_in(r["total_rain_mm"]),
+        "on_this_day": this_day,
+    }
+
+
+@app.get("/api/records")
+async def records():
+    return records_view()
+
+
+@app.get("/api/windrose")
+async def windrose(hours: float = Query(24, gt=0, le=24 * 400)):
+    """16 direction sectors x speed bins (kt), as % of observations."""
+    end = int(time.time())
+    winds = svc.db.winds(end - int(hours * 3600), end)
+    bins = [0, 3, 7, 11, 17, 22, 28]
+    labels = ["Calm <3", "3-7", "7-11", "11-17", "17-22", "22-28", "28+"]
+    grid = [[0] * (len(bins)) for _ in range(16)]
+    calm = 0
+    for d, s in winds:
+        kt = wx.ms_to_kt(s) or 0
+        if kt < 3 or d is None:
+            calm += 1
+            continue
+        sector = int(((d % 360) + 11.25) // 22.5) % 16
+        b = max(i for i, lo in enumerate(bins) if kt >= lo)
+        grid[sector][b] += 1
+    n = max(1, len(winds))
+    return {"n": len(winds), "calm_pct": 100 * calm / n, "bins": labels[1:],
+            "sectors": [[100 * c / n for c in row[1:]] for row in grid]}
+
+
+@app.get("/api/strikes")
+async def strikes(hours: float = Query(3, gt=0, le=72)):
+    start = int(time.time() - hours * 3600)
+    rows = svc.db.strikes_since(start)
+    if not rows:
+        obs = svc.db.conn.execute(
+            "SELECT ts, strike_dist_km, strike_count FROM obs WHERE ts >= ? AND strike_count > 0", (start,)).fetchall()
+        rows = [{"ts": o["ts"], "distance_km": o["strike_dist_km"], "count": o["strike_count"]} for o in obs]
+    return [{"ts": r["ts"], "distance_sm": wx.km_to_sm(r["distance_km"]), "count": r.get("count", 1)} for r in rows]
+
+
+@app.get("/api/stream")
+async def stream(request: Request):
+    """Server-Sent Events: current, wind (3 s), strike, forecast, alerts, places, airports."""
+    q = svc.subscribe()
+
+    async def gen():
+        try:
+            yield "retry: 5000\n\n"
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    event, payload = await asyncio.wait_for(q.get(), timeout=20)
+                    yield f"event: {event}\ndata: {payload}\n\n"
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+        finally:
+            svc.unsubscribe(q)
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
+@app.get("/healthz")
+async def healthz():
+    return JSONResponse({"ok": True, "demo": settings.is_demo})

@@ -1,0 +1,202 @@
+import { $, $$, api, fmt, cardinal, esc, connectStream, initTheme, initLive, renderAlerts } from "./common.js";
+import { timeChart, windRose, skewT } from "./charts.js";
+
+const S = { current: null, station: null, airports: [], sounding: null, model: null, roseHours: 24, trendHours: 24, uaIdx: 0 };
+
+const ROSE_LIGHT = ["#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3d7e"];
+const ROSE_DARK = ["#1757ac", "#2370cd", "#338ced", "#6aabf1", "#9dc8f7", "#cce3fd"];
+
+const kv = (label, value, title = "") => `<div title="${esc(title)}"><span>${label}</span><b>${value}</b></div>`;
+
+function renderStation() {
+  const c = S.current;
+  if (!c) return;
+  const elev = S.station.elev_ft;
+  const isa = 15 - 1.98 * (elev / 1000);
+  const oatC = (c.temp_f - 32) * 5 / 9;
+  const gf = c.gust_kt && c.wind_kt ? c.gust_kt - c.wind_kt : null;
+  const rhoStd = 1.225;
+  $("#stn-title").textContent = `${S.station.name} · surface`;
+  $("#stn-sub").textContent = `Field elevation ${fmt.ft(elev)} ft · observed ${fmt.time(c.ts)} · ${c.source}`;
+  const wind = c.wind_kt < 1 ? "Calm" : `${fmt.dir(c.wind_dir)} @ ${fmt.kt(c.wind_kt)}${gf >= 10 ? ` G${fmt.kt(c.gust_kt)}` : ""} kt`;
+  $("#stn-kv").innerHTML = [
+    kv("Altimeter", `${fmt.inhg(c.altimeter_inhg)} inHg`, "NWS altimeter setting computed from station pressure and field elevation"),
+    kv("Station pressure", `${fmt.inhg(c.station_inhg)} inHg`),
+    kv("Pressure altitude", `${fmt.ft(c.pressure_alt_ft)} ft`),
+    kv("Density altitude", `${fmt.ft(c.density_alt_ft)} ft`, "Moist-air density altitude (NWS formula)"),
+    kv("DA above field", `${fmt.signed((c.density_alt_ft ?? 0) - elev, 0)} ft`),
+    kv("ISA deviation", `${fmt.signed(oatC - isa, 1)} °C`),
+    kv("Temp / dew", `${fmt.n(oatC, 1)} / ${fmt.n((c.dew_f - 32) * 5 / 9, 1)} °C`),
+    kv("Spread", `${fmt.n(c.spread_f, 1)} °F`),
+    kv("Est. cloud base", `${fmt.ft(c.cloud_base_ft)} ft AGL`, "Lifted condensation level from the temperature/dew point spread (~125 m per °C)"),
+    kv("Wind", wind),
+    kv("Gust factor", gf != null ? `${fmt.kt(gf)} kt` : "--"),
+    kv("Lull", `${fmt.kt(c.wind_lull_kt)} kt`),
+    kv("Rel. humidity", fmt.pct(c.rh)),
+    kv("Air density", c.air_density ? `${c.air_density.toFixed(3)} kg/m³ (${Math.round(c.air_density / rhoStd * 100)}%)` : "--"),
+    kv("Wet bulb", `${fmt.n(c.wet_bulb_f, 0)} °F`),
+    kv("Lightning", c.lightning?.last_ts ? `${fmt.n(c.lightning.last_distance_sm, 0)} SM, ${fmt.ago(c.lightning.last_ts)}` : "None"),
+  ].join("");
+  const t = c.pressure_trend || {};
+  const row = (h) => {
+    const v = t[`d${h}h_inhg`];
+    return `<tr><td>${h} h</td><td>${fmt.signed(v)} inHg</td><td>${v == null ? "--" : fmt.signed(v * 33.8639, 1) + " mb"}</td></tr>`;
+  };
+  $("#tendency").innerHTML = `<thead><tr><th>Window</th><th>Change</th><th></th></tr></thead><tbody>${[1, 3, 6, 12, 24].map(row).join("")}</tbody>
+    <tfoot><tr><td colspan="3" class="small muted" style="text-align:left">3-hour tendency: <b>${esc(t.label || "--")}</b></td></tr></tfoot>`;
+}
+
+async function renderRose() {
+  const data = await api(`/api/windrose?hours=${S.roseHours}`);
+  const dark = document.documentElement.dataset.theme === "dark";
+  windRose($("#rose"), data, dark ? ROSE_DARK : ROSE_LIGHT);
+}
+
+// ---------- upper air ----------
+function interpProfile(levels, zft) {
+  const L = levels.filter((l) => Number.isFinite(l.z_ft)).sort((a, b) => a.z_ft - b.z_ft);
+  for (let i = 0; i < L.length - 1; i++) {
+    const a = L[i], b = L[i + 1];
+    if (zft >= a.z_ft && zft <= b.z_ft) {
+      const f = (zft - a.z_ft) / (b.z_ft - a.z_ft);
+      const uv = (l) => [-l.wspd_kt * Math.sin(l.wdir * Math.PI / 180), -l.wspd_kt * Math.cos(l.wdir * Math.PI / 180)];
+      const [ua, va] = uv(a), [ub, vb] = uv(b);
+      const u = ua + (ub - ua) * f, v = va + (vb - va) * f;
+      return {
+        wspd: Math.hypot(u, v), wdir: (Math.atan2(-u, -v) * 180 / Math.PI + 360) % 360,
+        t: a.t_c + (b.t_c - a.t_c) * f, td: a.td_c + (b.td_c - a.td_c) * f,
+      };
+    }
+  }
+  return null;
+}
+
+function renderUpperAir() {
+  const sd = S.sounding;
+  const profiles = sd?.profiles || [];
+  if (!profiles.length) { $("#skewt").innerHTML = `<p class="muted">Sounding unavailable.</p>`; return; }
+  const idx = Math.min(S.uaIdx, profiles.length - 1);
+  const prof = profiles[idx];
+  $("#ua-hours").innerHTML = profiles.filter((_, i) => i % 3 === 0).map((p) => {
+    const i = profiles.indexOf(p);
+    const label = i === 0 ? "Now" : `+${i} h`;
+    return `<button data-ua="${i}" aria-pressed="${i === idx}">${label}</button>`;
+  }).join("");
+  $$("[data-ua]").forEach((b) => b.addEventListener("click", () => { S.uaIdx = +b.dataset.ua; renderUpperAir(); }));
+  const c = S.current;
+  const stnMb = c?.station_inhg ? c.station_inhg * 33.8639 : null;
+  skewT($("#skewt"), prof.levels.filter((l) => !stnMb || l.p <= stnMb + 5), stnMb ? { p: stnMb + 5 } : null);
+  const elev = S.station.elev_ft;
+  const alts = [3000, 6000, 9000, 12000, 18000, 24000, 30000, 34000];
+  const rows = alts.map((a) => {
+    if (a < elev + 1500) return `<tr><td>${a.toLocaleString()}</td><td colspan="3" class="faint">within 1,500 ft of field</td></tr>`;
+    const w = interpProfile(prof.levels, a);
+    if (!w) return "";
+    const lt = w.wspd < 5 ? "Light & variable" : `${fmt.dir(w.wdir)} @ ${Math.round(w.wspd)} kt`;
+    return `<tr><td>${a.toLocaleString()}</td><td>${lt}</td><td>${fmt.signed(w.t, 0)} °C</td><td>${a >= 24000 ? "" : fmt.n(w.t - w.td, 0) + "°"}</td></tr>`;
+  }).join("");
+  $("#aloft").innerHTML = `<thead><tr><th>ft MSL</th><th>Wind</th><th>Temp</th><th>Spread</th></tr></thead><tbody>${rows}</tbody>`;
+  // freezing level from the profile itself
+  let frz = null;
+  const L = prof.levels.filter((l) => Number.isFinite(l.z_ft)).sort((a, b) => a.z_ft - b.z_ft);
+  for (let i = 0; i < L.length - 1; i++) {
+    if (L[i].t_c > 0 && L[i + 1].t_c <= 0) { frz = L[i].z_ft + (L[i + 1].z_ft - L[i].z_ft) * (L[i].t_c / (L[i].t_c - L[i + 1].t_c)); break; }
+  }
+  const m = S.model || {};
+  $("#ua-kv").innerHTML = [
+    kv("Freezing level", frz ? `${fmt.ft(frz)} ft MSL` : (m.freezing_level_ft ? `${fmt.ft(m.freezing_level_ft)} ft` : "--")),
+    kv("CAPE", m.cape != null ? `${Math.round(m.cape)} J/kg` : "--"),
+    kv("Lifted index", m.lifted_index != null ? fmt.n(m.lifted_index, 1) : "--"),
+    kv("Cloud low / mid / high", `${fmt.pct(m.cloud_low)} / ${fmt.pct(m.cloud_mid)} / ${fmt.pct(m.cloud_high)}`),
+    kv("Model visibility", m.visibility_sm != null ? `${fmt.n(Math.min(m.visibility_sm, 10), 0)}${m.visibility_sm >= 10 ? "+" : ""} SM` : "--"),
+  ].join("");
+  $("#ua-sub").textContent = `Model sounding over the station · valid ${new Date(prof.time).toLocaleString([], { weekday: "short", hour: "numeric" })}${sd.demo ? " (demo)" : ""}`;
+}
+
+// ---------- airports ----------
+function renderAirports() {
+  const el = $("#airports");
+  el.innerHTML = (S.airports || []).map((a) => {
+    const m = a.metar;
+    const cat = m?.flight_category;
+    let body;
+    if (m) {
+      const wind = m.wind_kt == null ? "--" : m.wind_kt < 1 ? "Calm" : `${m.wind_vrb ? "VRB" : fmt.dir(m.wind_dir)} @ ${fmt.kt(m.wind_kt)}${m.gust_kt ? ` G${fmt.kt(m.gust_kt)}` : ""} kt`;
+      const sky = (m.clouds || []).map((c) => `${c.cover}${c.base_ft != null ? " " + fmt.ft(c.base_ft) : ""}`).join(", ") || "Clear";
+      body = `
+        <div class="raw">${esc(m.raw || "")}</div>
+        <div class="kv" style="margin-top:12px">
+          ${kv("Wind", wind)}${kv("Visibility", `${esc(m.visibility_raw ?? "--")} SM`)}
+          ${kv("Ceiling", m.ceiling_ft != null ? `${fmt.ft(m.ceiling_ft)} ft` : "None")}${kv("Sky", esc(sky))}
+          ${kv("Temp / dew", `${fmt.t(m.temp_f)} / ${fmt.t(m.dew_f)}`)}${kv("Spread", `${fmt.n(m.spread_f, 0)} °F`)}
+          ${kv("Altimeter", `${fmt.inhg(m.altimeter_inhg)}`)}${kv("Density alt", `${fmt.ft(m.density_alt_ft)} ft`)}
+          ${kv("Pressure alt", `${fmt.ft(m.pressure_alt_ft)} ft`)}${kv("Weather", esc(m.wx || "—"))}
+        </div>
+        ${a.runways?.length ? `<h3 style="margin-top:14px">Runway winds <span class="faint" style="text-transform:none;letter-spacing:0">(into-wind ends)</span></h3>
+        <table class="rwy"><thead><tr><th>Rwy</th><th>Head</th><th>Cross</th><th>Gust X</th></tr></thead><tbody>
+          ${a.runways.filter((r) => r.headwind_kt >= -0.5).map((r, i) => `<tr class="${i === 0 ? "best" : ""}"><td>${esc(r.runway)}${i === 0 ? " ✓" : ""}</td>
+            <td>${r.headwind_kt >= 0 ? `${fmt.kt(r.headwind_kt)} head` : `${fmt.kt(-r.headwind_kt)} tail`}</td>
+            <td>${fmt.kt(Math.abs(r.crosswind_kt))} ${r.crosswind_kt >= 0 ? "R" : "L"}</td>
+            <td>${r.gust_crosswind_kt != null ? fmt.kt(Math.abs(r.gust_crosswind_kt)) : "--"}</td></tr>`).join("")}
+        </tbody></table>` : ""}`;
+    } else {
+      const mc = a.model || {};
+      body = `<p class="muted small">No METAR from ${esc(a.icao)} in the last 6 hours (field may not report). Model estimate:</p>
+        <div class="kv">${kv("Temp / dew", `${fmt.t(mc.temp_f)} / ${fmt.t(mc.dew_f)}`)}${kv("Wind", mc.wind_kt != null ? `${fmt.dir(mc.wind_dir)} @ ${fmt.kt(mc.wind_kt)} G${fmt.kt(mc.gust_kt)}` : "--")}
+        ${kv("Cloud", fmt.pct(mc.cloud))}${kv("Visibility", mc.visibility_sm != null ? `${fmt.n(Math.min(10, mc.visibility_sm), 0)} SM` : "--")}</div>`;
+    }
+    return `<div class="card">
+      <div class="apt-head"><span class="icao">${esc(a.icao)}</span>${cat ? `<span class="cat ${esc(cat)}">${esc(cat)}</span>` : ""}
+        <span class="aname">${esc(a.name || "")} · ${fmt.ft(a.elev_ft)} ft</span>
+        <span class="spacer"></span><span class="small faint">${m?.time ? fmt.ago(m.time) : ""}</span></div>
+      ${body}
+      ${a.taf ? `<h3 style="margin-top:14px">TAF</h3><div class="raw">${esc(a.taf).replace(/\s+(FM\d{6}|TEMPO|BECMG|PROB\d{2})/g, "\n  $1")}</div>` : ""}
+      ${a.metar_history?.length > 1 ? `<details style="margin-top:10px"><summary class="small muted">Previous METARs</summary><div class="raw" style="margin-top:6px">${a.metar_history.slice(1).map(esc).join("\n")}</div></details>` : ""}
+    </div>`;
+  }).join("") || `<div class="card muted">Loading airports…</div>`;
+}
+
+async function renderTrends() {
+  const h = await api(`/api/history?hours=${S.trendHours}`);
+  const pts = h.points, gap = h.bucket_s * 4;
+  timeChart($("#ch-alt"), { gap, unit: "inHg", yFormat: (v) => v.toFixed(2), series: [{ name: "Altimeter", color: "var(--series-3)", type: "area", values: pts.map((p) => [p.t, p.altimeter_inhg]) }] });
+  timeChart($("#ch-da"), { gap, unit: "ft", yFormat: (v) => Math.round(v).toLocaleString(), series: [{ name: "Density altitude", color: "var(--series-4)", values: pts.map((p) => [p.t, p.density_alt_ft]) }] });
+  timeChart($("#ch-spread"), { gap, unit: "°F", zeroBased: true, yFormat: (v) => v.toFixed(0), series: [{ name: "Spread", color: "var(--series-1)", type: "area", values: pts.map((p) => [p.t, p.spread_f]) }] });
+  timeChart($("#ch-gust"), { gap, unit: "kt", zeroBased: true, series: [
+    { name: "Average", color: "var(--series-1)", type: "area", values: pts.map((p) => [p.t, p.wind_kt]) },
+    { name: "Gust", color: "var(--series-2)", width: 1.5, values: pts.map((p) => [p.t, p.gust_kt]) }] });
+}
+
+async function boot() {
+  const [b, sd] = await Promise.all([api("/api/bootstrap"), api("/api/sounding")]);
+  Object.assign(S, { current: b.current, station: b.station, airports: b.airports, sounding: sd, model: b.forecast?.model_now });
+  $("#brand-name").textContent = b.station.name || "Weather";
+  $("#demo").hidden = !b.status.demo;
+  initTheme(b.station);
+  initLive(() => S.current?.ts);
+  renderAlerts(b.alerts);
+  renderStation(); renderAirports(); renderUpperAir();
+  renderRose().catch(console.error);
+  renderTrends().catch(console.error);
+  $("#footer").textContent = "Station data: Tempest · METAR/TAF: aviationweather.gov · Sounding & model: Open-Meteo. For situational awareness only; use official sources for flight planning.";
+  $$("[data-rose]").forEach((btn) => btn.addEventListener("click", () => {
+    S.roseHours = +btn.dataset.rose;
+    $$("[data-rose]").forEach((x) => x.setAttribute("aria-pressed", String(x === btn)));
+    renderRose();
+  }));
+  $$("[data-th]").forEach((btn) => btn.addEventListener("click", () => {
+    S.trendHours = +btn.dataset.th;
+    $$("[data-th]").forEach((x) => x.setAttribute("aria-pressed", String(x === btn)));
+    renderTrends();
+  }));
+  window.addEventListener("themechange", () => renderRose().catch(() => {}));
+  connectStream({
+    current: (c) => { S.current = c; renderStation(); },
+    airports: (a) => { S.airports = a; renderAirports(); },
+    alerts: renderAlerts,
+    places: async () => { try { S.sounding = await api("/api/sounding"); const f = await api("/api/forecast"); S.model = f.model_now; renderUpperAir(); } catch { /* ignore */ } },
+  });
+  setInterval(() => { renderRose().catch(() => {}); renderTrends().catch(() => {}); renderAirports(); }, 5 * 60 * 1000);
+}
+
+boot().catch((e) => { console.error(e); document.querySelector("main").insertAdjacentHTML("afterbegin", `<div class="card">Could not reach the dashboard API: ${esc(e.message)}</div>`); });
