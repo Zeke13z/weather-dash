@@ -472,6 +472,9 @@ Ideas that fit this project. Agents: add new ones here, and suggest them to the 
 
 Newest first. **Add an entry for every push to `main`** (see the rules below).
 
+### 2026-12-06 · Claude session links removed
+- Every commit message on `main` was rewritten to drop `Claude-Session:` links, and PR descriptions were cleaned. New rule: never add them again (rule 9).
+
 ### 2026-12-06 · Privacy sweep
 - Removed personal details from the repo: the home server's LAN address, the owner's and family members' names in the guide, and a real nearby station number in tests and examples (now `123456`). No tokens, keys or emails were ever committed. Keep it that way: examples use made-up station numbers and `<server-ip>`.
 
@@ -553,3 +556,4 @@ Every agent or person who changes this repo must follow these:
 6. **Keep it short.** Link to files instead of pasting code.
 7. **No secrets.** Never put tokens or passwords in this file or anywhere in the repo.
 8. **Check the AI model lists on every update.** The Settings page gets its model lists live from Anthropic and Google, but `CLAUDE_MODELS` and `GEMINI_MODELS` in `app/insights.py` are the built-in backup. On every update, compare them with the providers' current model pages, add new models, remove retired ones, and update the "Last checked" date in that file (the owner's request, 2026-12-06).
+9. **No Claude session links.** Commits, PR descriptions and comments must not contain `Claude-Session:` trailers or claude.ai session/project links. The repo is public and those links are private. (Removed from all history on 2026-12-06 at the owner's request.)

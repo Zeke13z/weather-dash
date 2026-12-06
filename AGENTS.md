@@ -9,3 +9,4 @@ Rules (full wording at the end of the guide):
 4. Run `python -m pytest -q` before pushing.
 5. Never commit or log the Tempest token. It lives only in `.env` (git-ignored) or the Unraid template.
 6. On every update, double-check the AI model lists: the built-in `CLAUDE_MODELS` and `GEMINI_MODELS` in `app/insights.py` should name each provider's current models, with retired ones removed (check the Anthropic and Google model pages, then update the "Last checked" date there).
+7. Never put Claude session or claude.ai project links in commits, PR descriptions or comments (no `Claude-Session:` trailers). The repo is public and those links are private to the owner.
