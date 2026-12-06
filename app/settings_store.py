@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import UNIT_CHOICES, Place, Settings
-from .insights import CLAUDE_MODELS, PROVIDERS
+from .insights import LEVELS, PROVIDERS, SENTENCES
 from .peers import MAX_PEERS, clean_entry
 
 # key, label, group, type, extra
@@ -51,20 +51,25 @@ FIELDS: list[dict[str, Any]] = [
                  ["satellite", "Satellite (Esri World Imagery)"], ["topo", "Topographic (OpenTopoMap)"],
                  ["esri-gray", "Esri light gray"], ["esri-dark", "Esri dark gray"]],
      "help": "None of these need an API key. Radar, lightning and alerts are drawn on top of whichever you pick."},
-    {"key": "ai_provider", "label": "AI weather insight", "group": "AI insight", "type": "choice", "live": True,
-     "choices": PROVIDERS,
-     "help": "1 to 3 sentences from an AI meteorologist on what's changing and what it means for the next 6 to 72 hours. Needs an API key below; with both keys, the other one is the backup."},
+    {"key": "ai_show", "label": "Show the AI forecaster", "group": "AI insight", "type": "bool", "live": True,
+     "help": "A \"Forecaster's take\" card under the 3D sky: a meteorology professor explains what the data says is changing and what it means for the next 6 to 72 hours. Turning it off also stops all AI calls."},
+    {"key": "ai_provider", "label": "Which AI", "group": "AI insight", "type": "choice", "live": True,
+     "choices": PROVIDERS, "help": "Needs an API key below. With both keys, the other one is the backup."},
     {"key": "anthropic_api_key", "label": "Anthropic (Claude) API key", "group": "AI insight", "type": "secret", "live": True,
      "help": "From console.anthropic.com > API keys (starts with sk-ant-). A claude.ai subscription can't be used here. Saved on this server only and never shown again."},
     {"key": "gemini_api_key", "label": "Google Gemini API key", "group": "AI insight", "type": "secret", "live": True,
      "help": "From aistudio.google.com > Get API key. Saved on this server only and never shown again."},
-    {"key": "ai_claude_model", "label": "Claude model", "group": "AI insight", "type": "choice", "live": True,
-     "choices": CLAUDE_MODELS, "help": "Rough cost at the default hourly refresh: Opus about 1-2 cents per insight ($5-15 a month), Sonnet about half that, Haiku well under $1 a month. Billed to your Anthropic API account."},
-    {"key": "ai_gemini_model", "label": "Gemini model", "group": "AI insight", "type": "model", "live": True,
-     "help": "gemini-flash-latest always points at Google's newest Flash model. Any model name from ai.google.dev/gemini-api/docs/models works."},
+    {"key": "ai_claude_model", "label": "Claude model", "group": "AI insight", "type": "model", "provider": "claude", "live": True,
+     "help": "The list comes live from Anthropic, so new models show up and retired ones drop off. Rough cost at the hourly default: Opus about 1-2 cents per insight ($5-15 a month), Sonnet about half, Haiku well under $1 a month."},
+    {"key": "ai_gemini_model", "label": "Gemini model", "group": "AI insight", "type": "model", "provider": "gemini", "live": True,
+     "help": "The list comes live from Google. gemini-flash-latest always points at Google's newest Flash model."},
+    {"key": "ai_level", "label": "Explanation level", "group": "AI insight", "type": "choice", "live": True,
+     "choices": LEVELS, "help": "How the professor explains it, like a college course level."},
+    {"key": "ai_sentences", "label": "Length", "group": "AI insight", "type": "choice", "live": True,
+     "choices": SENTENCES},
     {"key": "ai_refresh_minutes", "label": "Insight refresh (min)", "group": "AI insight", "type": "int",
      "min": 30, "max": 360, "live": True,
-     "help": "A new insight at least this often. It also refreshes early (at most every 15 min) when the pressure trend, wind direction, rain, lightning or rain chances change."},
+     "help": "A new insight at least this often. It also refreshes early (at most every 15 min, 8 times a day) when the pressure trend, wind direction, rain, lightning or rain chances change and stay changed for 10 minutes."},
     {"key": "airports", "label": "Airports", "group": "Aviation", "type": "airports", "live": True,
      "help": "ICAO codes for the aviation page, e.g. KDAL."},
     {"key": "metar_ident", "label": "Station METAR identifier", "group": "Aviation", "type": "ident", "live": True,

@@ -1,5 +1,6 @@
 """Sanity checks for the meteorology and data shaping. Run: python -m pytest -q"""
 import asyncio
+import json
 import os
 import tempfile
 import time
@@ -489,11 +490,12 @@ def test_insight_facts_units_and_fallback(tmp_path, monkeypatch):
 
     calls = []
 
-    async def bad_claude(key, model, f):
+    async def bad_claude(key, model, f, system=None):
         calls.append(("claude", key))
         raise insights.InsightError("Claude rejected the API key")
 
-    async def good_gemini(client, key, model, f):
+    async def good_gemini(client, key, model, f, system=None):
+        assert "college professor" in system and "100-200" in system
         calls.append(("gemini", key))
         return "Pressure is falling **steadily** as the wind backs; expect showers within 24 hours."
 
@@ -509,13 +511,13 @@ def test_insight_facts_units_and_fallback(tmp_path, monkeypatch):
     assert "sig" not in pub and "notes" not in pub and not pub["stale"]
 
     # Both fail: the last good text stays up, marked stale
-    async def bad_gemini(client, key, model, f):
+    async def bad_gemini(client, key, model, f, system=None):
         raise insights.InsightError("Gemini rate limit or quota reached")
     monkeypatch.setattr(insights, "ask_gemini", bad_gemini)
     ins.invalidate()
     st2 = insights.public(asyncio.run(ins.refresh("home")))
     assert st2["text"] == st["text"] and st2["stale"] and "quota" in st2["error"]
-    svc.s.ai_provider = "off"
+    svc.s.ai_show = False
     assert ins.state("home")["status"] == "off" and not ins.due("home")
 
 
@@ -544,3 +546,34 @@ def test_insight_signature_triggers_early_refresh(tmp_path):
     svc.last_obs = [now - 3 * 3600] + svc.last_obs[1:]
     svc._cache.clear()
     assert not ins.due("home") and ins.state("home")["offline"]
+
+
+def test_model_lists_and_retired_model(tmp_path, monkeypatch):
+    from app import insights
+    svc = _insight_service(str(tmp_path))
+    ins = svc.insights
+    svc.s.anthropic_api_key, svc.s.gemini_api_key = "a" * 30, "g" * 30
+    svc.s.ai_claude_model, svc.s.ai_gemini_model = "claude-opus-4-8", "gemini-flash-latest"
+    lists = ins.model_lists()
+    assert lists["claude"]["source"] == "built-in" and lists["claude"]["using"] == "claude-opus-4-8"
+
+    async def claude_list(key):
+        return [["claude-opus-5-5", "Claude Opus 5.5"], ["claude-haiku-5-5", "Claude Haiku 5.5"]]
+
+    async def gemini_list(client, key):
+        raise insights.InsightError("Gemini rejected the API key")
+
+    monkeypatch.setattr(insights, "list_claude_models", claude_list)
+    monkeypatch.setattr(insights, "list_gemini_models", gemini_list)
+    lists = asyncio.run(ins.check_models())
+    # The saved Claude model is gone from Anthropic's list: flagged, and the newest Opus is used instead
+    assert lists["claude"]["source"] == "live" and not lists["claude"]["chosen_offered"]
+    assert lists["claude"]["using"] == "claude-opus-5-5" and ins.model_for("claude") == "claude-opus-5-5"
+    # Gemini failed: built-in list, the error shown, the chosen model kept
+    assert lists["gemini"]["source"] == "built-in" and "rejected" in lists["gemini"]["error"]
+    assert ins.model_for("gemini") == "gemini-flash-latest"
+    assert "a" * 30 not in json.dumps(lists) and "key_id" not in json.dumps(lists)
+    assert insights.replacement("gemini-3.6-flash", ["gemini-flash-latest", "gemini-3.8-flash-lite", "gemini-3.8-flash"]) == "gemini-flash-latest"
+    # Prompt follows the level and length settings
+    p = insights.system_prompt("pro", "1")
+    assert "exactly 1 sentence" in p and "no definitions" in p

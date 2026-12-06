@@ -15,6 +15,7 @@ that matters, such as the pressure tendency flipping or the wind veering.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import math
@@ -34,36 +35,72 @@ SETTLE_S = 10 * 60  # a changed picture must hold this long before it triggers a
 MAX_EARLY_PER_DAY = 8  # cap on early refreshes, so a jumpy day can't run up the bill
 STALE_OBS_S = 90 * 60  # don't pay for an insight on readings older than this (station offline)
 
+MODEL_LIST_TTL_S = 24 * 3600  # model lists are re-checked once a day (and from the Settings page)
+
+# Built-in model lists, used only until the live list from the provider has been fetched
+# (or when it can't be). Agents: re-check these against the providers' model pages on every
+# update to this feature, and drop retired ones (see docs/PROJECT_GUIDE.md section 5.7).
+# Last checked 2026-12-06: Anthropic models overview; ai.google.dev/gemini-api/docs/models.
 CLAUDE_MODELS = [
-    ["claude-opus-5-5", "Claude Opus 5.5 (best reasoning)"],
-    ["claude-sonnet-5-5", "Claude Sonnet 5.5 (about half the cost)"],
-    ["claude-haiku-5-5", "Claude Haiku 5.5 (cheapest)"],
+    ["claude-opus-5-5", "Claude Opus 5.5"],
+    ["claude-sonnet-5-5", "Claude Sonnet 5.5"],
+    ["claude-haiku-5-5", "Claude Haiku 5.5"],
+    ["claude-fable-5-2", "Claude Fable 5.2"],
+]
+GEMINI_MODELS = [
+    ["gemini-flash-latest", "Gemini Flash (always the newest)"],
+    ["gemini-3.8-flash", "Gemini 3.8 Flash"],
+    ["gemini-3.6-flash", "Gemini 3.6 Flash"],
+    ["gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite"],
 ]
 PROVIDERS = [
     ["claude-first", "Claude first, Gemini as backup"],
     ["gemini-first", "Gemini first, Claude as backup"],
     ["claude", "Claude only"],
     ["gemini", "Gemini only"],
-    ["off", "Off"],
 ]
+LEVELS = [
+    ["100", "Intro (100-level): everyday words, every term explained"],
+    ["100-200", "Intro to sophomore (100-200 level)"],
+    ["200", "Sophomore (200-level): names the physics, short definitions"],
+    ["pro", "Pilot / meteorologist: technical, no definitions"],
+]
+SENTENCES = [["1", "1 sentence"], ["2", "Up to 2 sentences"], ["3", "1 to 3 sentences"]]
 
-SYSTEM = """You are the world's greatest weatherman: dual PhDs from Embry-Riddle in Meteorology \
-and Meteorological Physics, decades of forecasting for pilots and for the public.
+_LEVEL_TEXT = {
+    "100": "Teach it like a 100-level intro course for non-majors: everyday words, and explain any weather "
+           "term in a few plain words the first time you use it.",
+    "100-200": "Teach it at a 100-200 college course level: name the real physics (fronts, advection, "
+               "pressure gradients, stability) and give each a short plain-language explanation.",
+    "200": "Teach it at a 200-level course for meteorology students: use the proper terms with only brief "
+           "definitions.",
+    "pro": "Write it as a briefing for a pilot or meteorologist: technical terms, no definitions needed.",
+}
+
+
+def system_prompt(level: str = "100-200", sentences: str = "3") -> str:
+    n = {"1": "exactly 1 sentence (at most about 35 words)", "2": "1 or 2 sentences (at most about 55 words)"}.get(
+        sentences, "1 to 3 sentences (at most about 80 words)")
+    return f"""You are the world's greatest weatherman: dual PhDs from Embry-Riddle in Meteorology and \
+Meteorological Physics, decades of forecasting, and now a college professor who loves explaining \
+the weather. {_LEVEL_TEXT.get(level, _LEVEL_TEXT["100-200"])}
 
 You get a JSON snapshot from one personal weather station: current readings, how they have \
 changed over the last 24 hours (3-hour blocks: averages, peak gust and totals; the newest block may \
-be partial), and the forecast for the next 72 hours. Write 1 to 3 sentences \
-that explain WHY some of the data indicates a change (cite the specific readings: pressure \
-tendency, wind shift, dew point trend, lightning, instability and so on) and what that likely \
-means for the next 6 to 72 hours. Name the physical reason (for example a front, warm or cold \
-advection, moisture return, a ridge building, radiational cooling).
+be partial), and the forecast for the next 72 hours. Write {n} that explain WHY some of the data \
+indicates a change (cite the specific readings: pressure tendency, wind shift, dew point trend, \
+lightning, instability and so on) and what that likely means for the next 6 to 72 hours. Name the \
+physical reason (for example a front, warm or cold advection, moisture return, a ridge building, \
+radiational cooling).
 
 Rules:
-- 1 to 3 sentences, at most about 80 words. Plain text: no markdown, no lists, no greeting, no sign-off.
+- Plain text: no markdown, no lists, no greeting, no sign-off.
 - Use only the numbers in the snapshot and write them in the units it gives. Don't invent data.
-- Readers are a pilot with a meteorology background and a non-expert, so be precise but readable.
 - If nothing meaningful is changing, say what is keeping the pattern steady and how long that should last.
 - Times are local to the station."""
+
+
+SYSTEM = system_prompt()
 
 
 class InsightError(Exception):
@@ -261,7 +298,7 @@ def _clean(text: str) -> str:
     return text[:900]
 
 
-async def ask_claude(key: str, model: str, facts: dict) -> tuple[str, str]:
+async def ask_claude(key: str, model: str, facts: dict, system: str = SYSTEM) -> tuple[str, str]:
     """Returns (text, model that actually answered: a declined request may be served by a fallback)."""
     try:
         import anthropic
@@ -269,7 +306,7 @@ async def ask_claude(key: str, model: str, facts: dict) -> tuple[str, str]:
         raise InsightError("the anthropic package isn't installed yet (restart the container to install it)") from None
     client = anthropic.AsyncAnthropic(api_key=key, max_retries=1, timeout=90.0)
     args: dict[str, Any] = {
-        "model": model, "max_tokens": 4000, "system": SYSTEM,
+        "model": model, "max_tokens": 4000, "system": system,
         "messages": [{"role": "user", "content": _prompt(facts)}],
         "output_config": {"effort": "low"},
     }
@@ -285,6 +322,8 @@ async def ask_claude(key: str, model: str, facts: dict) -> tuple[str, str]:
         raise InsightError("this Claude API key can't use that model") from None
     except anthropic.RateLimitError:
         raise InsightError("Claude rate limit or credit limit reached") from None
+    except anthropic.NotFoundError:
+        raise InsightError(f"Claude doesn't offer the model '{model}' anymore; pick another in Settings") from None
     except anthropic.APIStatusError as exc:
         raise InsightError(f"Claude API error {exc.status_code}") from None
     except anthropic.APIConnectionError:
@@ -299,9 +338,9 @@ async def ask_claude(key: str, model: str, facts: dict) -> tuple[str, str]:
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
 
-async def ask_gemini(client: httpx.AsyncClient, key: str, model: str, facts: dict) -> str:
+async def ask_gemini(client: httpx.AsyncClient, key: str, model: str, facts: dict, system: str = SYSTEM) -> str:
     body = {
-        "systemInstruction": {"parts": [{"text": SYSTEM}]},
+        "systemInstruction": {"parts": [{"text": system}]},
         "contents": [{"role": "user", "parts": [{"text": _prompt(facts)}]}],
         "generationConfig": {"maxOutputTokens": 4000},
     }
@@ -321,7 +360,7 @@ async def ask_gemini(client: httpx.AsyncClient, key: str, model: str, facts: dic
             raise InsightError("Gemini rejected the API key")
         raise InsightError(f"Gemini said: {msg[:160] or 'bad request'}")
     if r.status_code == 404:
-        raise InsightError(f"Gemini doesn't know the model '{model}'")
+        raise InsightError(f"Gemini doesn't offer the model '{model}' anymore; pick another in Settings")
     if r.status_code == 429:
         raise InsightError("Gemini rate limit or quota reached")
     if r.status_code >= 400:
@@ -333,6 +372,90 @@ async def ask_gemini(client: httpx.AsyncClient, key: str, model: str, facts: dic
         raise InsightError(f"Gemini returned no answer{f' ({reason})' if reason else ''}")
     parts = (cands[0].get("content") or {}).get("parts") or []
     return _clean("".join(p.get("text", "") for p in parts if not p.get("thought")))
+
+
+# ---- live model lists --------------------------------------------------------
+
+_GEMINI_SKIP = ("tts", "image", "live", "embedding", "audio", "robotics", "computer-use", "transcribe",
+                "translate", "aqa", "learnlm", "gemma", "nano", "omni", "deep-research", "antigravity")
+
+
+async def list_claude_models(key: str) -> list[list[str]]:
+    """[[id, label], ...] of Claude models this key can use, newest first. Free to call."""
+    try:
+        import anthropic
+    except ImportError:
+        raise InsightError("the anthropic package isn't installed yet") from None
+    client = anthropic.AsyncAnthropic(api_key=key, max_retries=1, timeout=30.0)
+    out = []
+    try:
+        async for m in client.models.list(limit=100):
+            life = getattr(m, "lifecycle", None)
+            if life == "retired" or not m.id.startswith("claude-"):
+                continue
+            label = m.display_name or m.id
+            if life == "deprecated" or getattr(m, "deprecated_at", None):
+                label += " (being retired)"
+            out.append([m.id, label])
+    except anthropic.AuthenticationError:
+        raise InsightError("Claude rejected the API key") from None
+    except anthropic.APIError:
+        raise InsightError("couldn't get the model list from Anthropic") from None
+    finally:
+        await client.close()
+    return out
+
+
+async def list_gemini_models(client: httpx.AsyncClient, key: str) -> list[list[str]]:
+    """[[id, label], ...] of Gemini text models this key can use. Free to call."""
+    out: list[list[str]] = []
+    token = None
+    for _ in range(5):
+        params = {"pageSize": 1000, **({"pageToken": token} if token else {})}
+        try:
+            r = await client.get("https://generativelanguage.googleapis.com/v1beta/models", params=params,
+                                 headers={"x-goog-api-key": key}, timeout=30.0, follow_redirects=False)
+        except httpx.HTTPError:
+            raise InsightError("couldn't reach the Gemini API") from None
+        if r.status_code in (400, 401, 403):
+            raise InsightError("Gemini rejected the API key")
+        if r.status_code >= 400:
+            raise InsightError(f"Gemini API error {r.status_code}")
+        data = r.json()
+        for m in data.get("models", []):
+            mid = (m.get("name") or "").removeprefix("models/")
+            if (not mid.startswith("gemini") or "generateContent" not in (m.get("supportedGenerationMethods") or [])
+                    or any(x in mid for x in _GEMINI_SKIP)):
+                continue
+            label = m.get("displayName") or mid
+            out.append([mid, label if label != mid else mid])
+        token = data.get("nextPageToken")
+        if not token:
+            break
+    # The "latest" aliases first, then stable before preview, newest version first.
+    def rank(item):
+        mid = item[0]
+        return (0 if mid.endswith("-latest") else 1, 1 if ("preview" in mid or "exp" in mid) else 0,
+                [-int(x) if x.isdigit() else 0 for x in mid.replace("gemini-", "").split("-")[0].split(".")])
+    out.sort(key=rank)
+    return out
+
+
+def _key_id(key: str) -> str:
+    """Tells keys apart (so a new key re-checks the list) without keeping a copy of it."""
+    return hashlib.sha256(key.encode()).hexdigest()[:12]
+
+
+_FAMILIES = ("opus", "sonnet", "haiku", "fable", "flash-lite", "flash", "pro")
+
+
+def replacement(model: str, offered: list[str]) -> Optional[str]:
+    """The newest offered model of the same family (opus, flash...), or None."""
+    fam = next((f for f in _FAMILIES if f in model), None)
+    for mid in offered:
+        if fam and fam in mid and not (fam == "flash" and "flash-lite" in mid):
+            return mid
+    return offered[0] if offered else None
 
 
 # ---- the engine ------------------------------------------------------------
@@ -347,6 +470,9 @@ class Insights:
         self._gen = 0  # bumped by invalidate(); a refresh started before that doesn't count as fresh
         self._new_sig: dict[str, tuple] = {}  # key -> (changed signature, first seen)
         self._early: dict[str, list[float]] = {}
+        # provider -> {"models": [[id, label]], "checked": ts, "error": str, "source": "live"|"built-in"}
+        self.models: dict[str, dict] = {}
+        self._models_lock = asyncio.Lock()
 
     # Which providers to try, in order, given the setting and the keys present.
     def plan(self) -> list[str]:
@@ -358,7 +484,7 @@ class Insights:
 
     def state(self, key: str) -> dict:
         s = self.svc.s
-        if s.ai_provider == "off":
+        if not s.ai_show:
             return {"status": "off"}
         if not self.plan():
             return {"status": "no-key"}
@@ -388,7 +514,7 @@ class Insights:
                     tz=svc._tz_named(p.get("timezone")), alerts=[])
 
     def due(self, key: str, now: Optional[float] = None) -> bool:
-        if self.svc.s.ai_provider == "off" or not self.plan() or key in self._busy:
+        if not self.svc.s.ai_show or not self.plan() or key in self._busy:
             return False
         now = now or time.time()
         inp = self._inputs(key)
@@ -438,15 +564,16 @@ class Insights:
             self._early.setdefault(key, []).append(time.time())
         self._new_sig.pop(key, None)
         s = self.svc.s
+        system = system_prompt(s.ai_level, s.ai_sentences)
         errors = []
         try:
             for prov in self.plan():
                 try:
                     if prov == "claude":
-                        text, model = await ask_claude(s.anthropic_api_key, s.ai_claude_model, facts)
+                        text, model = await ask_claude(s.anthropic_api_key, self.model_for("claude"), facts, system)
                     else:
-                        text = await ask_gemini(self.svc.client, s.gemini_api_key, s.ai_gemini_model, facts)
-                        model = s.ai_gemini_model
+                        model = self.model_for("gemini")
+                        text = await ask_gemini(self.svc.client, s.gemini_api_key, model, facts, system)
                     text = _clean(text)
                 except InsightError as exc:
                     name, msg = ("Claude" if prov == "claude" else "Gemini"), str(exc)
@@ -488,8 +615,64 @@ class Insights:
         self._busy.discard(key)
         await self.refresh(key)
 
+    # ---- which models exist ----
+
+    def model_for(self, provider: str) -> str:
+        """The model from Settings, unless the provider's live list says it's gone:
+        then the newest of the same family (so a retired model can't silently stop the card)."""
+        s = self.svc.s
+        chosen = s.ai_claude_model if provider == "claude" else s.ai_gemini_model
+        info = self.models.get(provider) or {}
+        offered = [m[0] for m in info.get("models") or []]
+        if info.get("source") != "live" or not offered or chosen in offered:
+            return chosen
+        return replacement(chosen, offered) or chosen
+
+    def model_lists(self) -> dict:
+        s = self.svc.s
+        out = {}
+        for prov, builtin, chosen in (("claude", CLAUDE_MODELS, s.ai_claude_model),
+                                      ("gemini", GEMINI_MODELS, s.ai_gemini_model)):
+            info = self.models.get(prov) or {}
+            live = info.get("source") == "live" and info.get("models")
+            models = info["models"] if live else builtin
+            ids = [m[0] for m in models]
+            out[prov] = {"models": models, "source": "live" if live else "built-in",
+                         "checked": info.get("checked"), "error": info.get("error"),
+                         "chosen": chosen, "chosen_offered": chosen in ids or not live,
+                         "using": self.model_for(prov)}
+        return out
+
+    async def check_models(self, force: bool = False) -> dict:
+        """Ask each provider (with its saved key) which models it offers. Free; cached a day."""
+        s = self.svc.s
+        async with self._models_lock:
+            now = time.time()
+            for prov, key in (("claude", s.anthropic_api_key), ("gemini", s.gemini_api_key)):
+                info = self.models.get(prov) or {}
+                if not key:
+                    self.models[prov] = {"source": "built-in", "error": None, "checked": None}
+                    continue
+                ttl = 60 if force else RETRY_AFTER_ERROR_S if info.get("error") else MODEL_LIST_TTL_S
+                if info.get("key_id") == _key_id(key) and info.get("checked") and now - info["checked"] < ttl:
+                    continue
+                try:
+                    models = (await list_claude_models(key) if prov == "claude"
+                              else await list_gemini_models(self.svc.client, key))
+                    self.models[prov] = {"models": models, "source": "live" if models else "built-in",
+                                         "checked": now, "error": None, "key_id": _key_id(key)}
+                except InsightError as exc:
+                    self.models[prov] = {**info, "checked": now, "error": str(exc), "key_id": _key_id(key)}
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("Model list for %s failed: %s", prov, type(exc).__name__)
+                    self.models[prov] = {**info, "checked": now, "error": "couldn't get the model list",
+                                         "key_id": _key_id(key)}
+        return self.model_lists()
+
     async def tick(self) -> None:
-        """Runs every minute: keeps your own station's insight fresh."""
+        """Runs every minute: keeps the model lists (daily) and your own station's insight fresh."""
+        if self.svc.s.ai_show and self.plan():
+            await self.check_models()
         if self.due("home"):
             await self.refresh("home")
 

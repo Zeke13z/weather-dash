@@ -28,7 +28,7 @@ function renderInsight(st) {
   card.hidden = false;
   text.classList.toggle("dim", !st.text);
   if (st.status === "no-key") {
-    text.innerHTML = `Add a Claude or Gemini API key in <a href="${withStation("/settings")}#f-ai_provider">⚙ Settings → AI insight</a> to get a meteorologist's read on what's changing.`;
+    text.innerHTML = `Add a Claude or Gemini API key in <a href="${withStation("/settings")}#f-anthropic_api_key">⚙ Settings → AI insight</a> to get a meteorologist's read on what's changing.`;
     meta.textContent = "";
     return;
   }

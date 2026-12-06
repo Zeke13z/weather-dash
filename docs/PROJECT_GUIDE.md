@@ -138,6 +138,7 @@ API endpoints (all in `main.py`; all return JSON):
 | `/api/update/apply` | `POST`: restart so the launcher installs the newest version (needs the settings password if one is set) |
 | `/api/compare` | Your station and each added station, with comfort scores |
 | `/api/station-metar?station=home&window=10` | A METAR-style report built from a station's own readings. `station` is `home` or an added station's number; `window` is 10 or 60 minutes. |
+| `/api/ai-models?refresh=false` | Claude and Gemini models the saved keys can use, live from each provider (cached a day; `refresh=true` re-checks) |
 | `/api/insight?station=home` | The AI insight for a station: `status` (`ok`, `pending`, `no-key`, `off`, `error`), `text`, `provider`, `model`, `ts`, `stale`, `error`. Starts a background refresh when one is due. |
 | `/api/stream` | The live push stream. Event names: `current`, `wind`, `strike`, `precip_start`, `forecast`, `alerts`, `places`, `airports`, `compare`, `station` (an added station got a new reading), `display` (units or map changed: open pages reload), `insight` (a new AI insight; `station` is `*` after a settings change) |
 | `/healthz` | Docker health check |
@@ -270,15 +271,26 @@ A hodograph like a weather balloon's wind plot, but through time instead of heig
 
 ### 5.7 AI insight (home page)
 
-A "Forecaster's take" card under the 3D sky: 1 to 3 sentences from an AI playing "the world's greatest weatherman" (dual PhDs from Embry-Riddle) on **why** the data points to a change and what it means for the next 6–72 hours. It works for your station and for added stations.
+A "Forecaster's take" card under the 3D sky: a short explanation from an AI playing "the world's greatest weatherman" (dual PhDs from Embry-Riddle) who is now a college professor. It says **why** the data points to a change and what it means for the next 6–72 hours. It works for your station and for added stations.
 
-- **Setup:** ⚙ Settings → **AI insight**. Paste an Anthropic API key (console.anthropic.com; a claude.ai subscription can't be used) and/or a Google Gemini key (aistudio.google.com). With both, the provider setting picks which goes first and the other is the backup. Keys are typed only in the app, never into a chat.
-- **How keys are kept:** they are the one exception to "no secrets on the Settings page." The fields are write-only: saved in `secrets.json` next to `settings.json` (owner read/write only, never in `settings.json`), never sent back to the browser (the page only sees "saved, ends …abcd"), and never logged. "Remove saved key" deletes it. `ANTHROPIC_API_KEY` / `GEMINI_API_KEY` in `.env` also work.
-- **What the model sees** (`build_facts` in `insights.py`): current readings, 1/3/6/12/24-hour pressure change, temperature and wind trend, rain and lightning, the last 24 hours in 3-hour steps, the model's cloud layers/CAPE/freezing level, the next 48 hours in 3-hour steps, the next 4 days, and active alerts. Numbers are already in the chosen units so the AI never converts.
-- **Models:** Claude Opus 5.5 by default (Sonnet 5.5 and Haiku 5.5 to choose from; low effort, with Anthropic's server-side fallback if a request is declined). Gemini uses `gemini-flash-latest` by default; any Gemini model name can be typed. Gemini is called over plain HTTPS with the key in a header, never in the URL.
-- **How often:** once per station every "Insight refresh" minutes (default 60, 30–360). It refreshes early when the picture changes and the change holds for 10 minutes: the 3-hour pressure tendency band, the wind's compass octant (8 kt or more), lightning, rain, a 50%+ rain chance in the next 12 hours, or 25 kt+ gusts (`signature()`). Early refreshes are at least 15 minutes apart and at most 8 a day, so a jumpy day can't run up the bill. After a failure it retries in 10 minutes and keeps showing the last good text, marked as not refreshed. No calls are made while the station's newest reading is over 90 minutes old (station offline). Added stations only get an insight while someone is viewing them.
-- **Cost:** about 1–2 cents per Opus insight, roughly $5–15 a month at the default (early refreshes can add up to 8 a day); Haiku is well under $1 a month. Billed to the user's own API account.
-- The Settings page shows whether it's working and the last error (for example "Claude rejected the API key").
+**Settings (⚙ Settings → AI insight), all editable:**
+- **Show the AI forecaster:** shows or hides the card. Off also stops every AI call.
+- **Which AI:** Claude first with Gemini as backup (default), Gemini first, Claude only, or Gemini only.
+- **API keys:** an Anthropic key (console.anthropic.com; a claude.ai subscription can't be used) and/or a Google Gemini key (aistudio.google.com). Typed only in the app, never into a chat.
+- **Claude model / Gemini model:** dropdowns filled **live** from each provider with the saved key (`/api/ai-models`), so new models appear and retired ones drop off. The list is re-checked once a day and by the "Check for new models" link. If the saved model has been retired, the page says so and the app uses the newest model of the same family (Opus → newest Opus, Flash → newest Flash) until you pick one. Without a key, a built-in list is shown (see rule 8 at the end of this guide).
+- **Explanation level:** like a college course: Intro (100-level), Intro to sophomore (100-200, the default), Sophomore (200-level), or Pilot / meteorologist.
+- **Length:** 1 sentence, up to 2, or 1 to 3 (default).
+- **Insight refresh:** default 60 minutes, 30–360.
+
+**How keys are kept:** they are the one exception to "no secrets on the Settings page." The fields are write-only: saved in `secrets.json` next to `settings.json` (owner read/write only, never in `settings.json`), never sent back to the browser (the page only sees "saved, ends …abcd"), and never logged. "Remove saved key" deletes it. `ANTHROPIC_API_KEY` / `GEMINI_API_KEY` in `.env` also work.
+
+**What the model sees** (`build_facts` in `insights.py`): current readings, 1/3/6/12/24-hour pressure change, temperature and wind trend, rain and lightning, the last 24 hours in 3-hour blocks, the model's cloud layers/CAPE/freezing level, the next 48 hours in 3-hour steps, the next 4 days, and active alerts. Numbers are already in the chosen units so the AI never converts. The persona, level and length are in `system_prompt()`.
+
+**Calls:** Claude through the `anthropic` package at low effort, with Anthropic's server-side fallback if a request is declined (not on Haiku). Gemini over plain HTTPS with the key in a header, never in the URL.
+
+**How often:** once per station every "Insight refresh" minutes. It refreshes early when the picture changes and the change holds for 10 minutes: the 3-hour pressure tendency band, the wind's compass octant (8 kt or more), lightning, rain, a 50%+ rain chance in the next 12 hours, or 25 kt+ gusts (`signature()`). Early refreshes are at least 15 minutes apart and at most 8 a day. After a failure it retries in 10 minutes and keeps showing the last good text, marked as not refreshed. No calls while the station's newest reading is over 90 minutes old. Added stations only get an insight while someone is viewing them.
+
+**Cost:** about 1–2 cents per Opus insight, roughly $5–15 a month at the default; Haiku is well under $1 a month. Billed to the user's own API account. The Settings page shows whether it's working and the last error.
 
 ### 5.4 Station METAR (Aviation page)
 
@@ -438,7 +450,8 @@ Ideas that fit this project. Agents: add new ones here, and suggest them to Zeke
 Newest first. **Add an entry for every push to `main`** (see the rules below).
 
 ### 2026-12-06 · AI weather insight
-- New "Forecaster's take" card on the home page: 1–3 sentences from Claude or Gemini on what's changing and what it means for the next 6–72 hours. Keys are entered on the Settings page (write-only, stored in `secrets.json`). See [5.7](#57-ai-insight-home-page).
+- New "Forecaster's take" card on the home page: a meteorology professor (Claude or Gemini) explains what's changing and what it means for the next 6–72 hours. Keys are entered on the Settings page (write-only, stored in `secrets.json`). See [5.7](#57-ai-insight-home-page).
+- Every part is a setting: show/hide, which AI, model dropdowns filled live from Anthropic and Google (a retired model is flagged and replaced), explanation level (100 to 200-level and others), length and refresh. New rule 8: re-check the built-in model lists on every update.
 - Adds the `anthropic` Python package; the container installs it on its next start.
 
 ### 2026-12-06 · Station picker in the top bar, Wind trace
@@ -496,3 +509,4 @@ Every agent or person who changes this repo must follow these:
 5. **Write plainly.** Assume a high school graduate is reading: short sentences, explain jargon the first time, and give steps as numbered lists.
 6. **Keep it short.** Link to files instead of pasting code.
 7. **No secrets.** Never put tokens or passwords in this file or anywhere in the repo.
+8. **Check the AI model lists on every update.** The Settings page gets its model lists live from Anthropic and Google, but `CLAUDE_MODELS` and `GEMINI_MODELS` in `app/insights.py` are the built-in backup. On every update, compare them with the providers' current model pages, add new models, remove retired ones, and update the "Last checked" date in that file (Zeke's request, 2026-12-06).

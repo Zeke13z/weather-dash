@@ -98,7 +98,7 @@ Everyday settings can be changed on the ⚙ **Settings page** in the browser. Th
 | `UNITS_TEMP` / `UNITS_WIND` / `UNITS_PRESSURE` / `UNITS_RAIN` / `UNITS_DISTANCE` / `UNITS_ALTITUDE` | `F` / `kt` / `inHg` / `in` / `SM` / `ft` | Display units (also on the Settings page). Options: `C`; `mph`, `km/h`, `m/s`; `hPa`, `mmHg`; `mm`; `mi`, `km`, `NM`; `m` |
 | `MAP_BASE` | `auto` | Map background: `auto` (CARTO), `osm`, `satellite`, `topo`, `esri-gray`, `esri-dark`. None need an API key. |
 | `METAR_IDENT` | `TMPS` | 4-character ident used in the Station METAR |
-| `AI_PROVIDER` | `claude-first` | AI insight: `claude-first`, `gemini-first`, `claude`, `gemini` or `off` |
+| `AI_PROVIDER` | `claude-first` | AI insight: `claude-first`, `gemini-first`, `claude` or `gemini`. `AI_SHOW=false` hides the card and stops calls |
 | `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` | (blank) | Optional. Easier: paste them on the ⚙ Settings page (write-only, kept in `secrets.json`) |
 | `AI_CLAUDE_MODEL`, `AI_GEMINI_MODEL`, `AI_REFRESH_MINUTES` | `claude-opus-5-5`, `gemini-flash-latest`, `60` | AI insight model and refresh |
 | `BACKFILL_DAYS` | `365` | History downloaded on first start, 1 call per day |

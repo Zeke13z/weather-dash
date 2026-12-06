@@ -219,6 +219,15 @@ async def insight(station: str = STATION_Q):
     return {"station": pick.key, **public(svc.insights.state(pick.key))}
 
 
+@app.get("/api/ai-models")
+async def ai_models(refresh: bool = False):
+    """Claude and Gemini models the saved keys can use (live from each provider, cached a day).
+    refresh=true re-checks now (at most once a minute)."""
+    if refresh:
+        return await svc.insights.check_models(force=True)
+    return svc.insights.model_lists()
+
+
 @app.get("/api/wind-trace")
 async def wind_trace(minutes: int = Query(3, ge=1, le=5), station: str = STATION_Q):
     """Recent wind samples (kt, direction from) for the Wind trace on the home page."""

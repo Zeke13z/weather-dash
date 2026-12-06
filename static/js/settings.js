@@ -59,7 +59,18 @@ function input(f) {
     return `<select class="in" id="${id}">${f.choices.map(([val, label]) => `<option value="${esc(val)}" ${val === v ? "selected" : ""}>${esc(label)}</option>`).join("")}</select>`;
   }
   if (f.type === "text") return `<input class="in" type="text" id="${id}" value="${esc(v)}" maxlength="60">`;
-  if (f.type === "model") return `<input class="in" type="text" id="${id}" value="${esc(v)}" maxlength="64" spellcheck="false">`;
+  if (f.type === "model") {
+    // Options come live from the provider (/api/ai-models); the saved model is always listed.
+    const info = aiModels?.[f.provider];
+    const opts = [...(info?.models || [])];
+    if (!opts.some(([m]) => m === v)) opts.unshift([v, `${v}${info?.source === "live" ? " (no longer offered)" : ""}`]);
+    const note = !info ? "Loading the model list…"
+      : info.source === "live" ? `Live list from ${f.provider === "claude" ? "Anthropic" : "Google"}, checked ${new Date(info.checked * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}.`
+      : `Built-in list${info.error ? ` (${info.error})` : " (save an API key to get the live list)"}.`;
+    const warn = info && !info.chosen_offered ? ` <b>Your pick isn't offered anymore; using ${esc(info.using)} until you choose.</b>` : "";
+    return `<select class="in" id="${id}">${opts.map(([m, label]) => `<option value="${esc(m)}" ${m === v ? "selected" : ""}>${esc(label)}${label !== m ? ` · ${esc(m)}` : ""}</option>`).join("")}</select>
+      <div class="faint small" style="margin-top:4px">${esc(note)}${warn} <button type="button" class="link" data-models-refresh>Check for new models</button></div>`;
+  }
   if (f.type === "secret") {
     // Write-only: the server never sends a saved key back, only whether one is saved.
     const typed = typeof draft[f.key] === "string" ? draft[f.key] : "";
@@ -104,19 +115,25 @@ function render() {
           </div>`).join("")}
       </div></section>`).join("");
   wire();
+  $$("[data-models-refresh]").forEach((b) => b.addEventListener("click", () => { b.textContent = "Checking…"; loadModels(true); }));
   showInsightStatus();
 }
 
 let aiPoll;
+let aiModels = null; // {claude: {models, source, checked, error, chosen_offered, using}, gemini: {...}}
+async function loadModels(refresh = false) {
+  try { aiModels = await api(`/api/ai-models${refresh ? "?refresh=true" : ""}`); } catch { return; }
+  render();
+}
 // Under the AI insight setting: is it working, and if not, why (e.g. a rejected key).
 async function showInsightStatus() {
-  const row = $('[data-key="ai_provider"] .s-label');
+  const row = $('[data-key="ai_show"] .s-label');
   if (!row) return;
   let st;
   try { st = await api("/api/insight"); } catch { return; }
   const old = $("#ai-status");
   if (old) old.remove();
-  const msg = st.status === "off" ? "" : st.status === "no-key" ? "Not running: no API key saved yet."
+  const msg = st.status === "off" ? "Hidden, and no AI calls are made." : st.status === "no-key" ? "Not running: no API key saved yet."
     : st.busy ? "Asking the AI now…"
     : st.status === "offline" ? "Waiting: the station has no recent readings."
     : st.status === "pending" ? "Getting the first insight…"
@@ -146,16 +163,8 @@ function wire() {
       });
     } else if (f.type === "choice") el.addEventListener("change", () => setDraft(f, el.value));
     else if (f.type === "text") el.addEventListener("input", () => setDraft(f, el.value.trim() || "Home"));
-    else if (f.type === "model") {
-      el.addEventListener("input", () => {
-        const v = el.value.trim();
-        const ok = /^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$/.test(v);
-        el.classList.toggle("bad", !ok);
-        if (ok) setDraft(f, v); else delete draft[f.key];
-        badInputs[f.key] = !ok;
-        updateBar();
-      });
-    } else if (f.type === "secret") {
+    else if (f.type === "model") el.addEventListener("change", () => setDraft(f, el.value));
+    else if (f.type === "secret") {
       el.addEventListener("input", () => {
         const v = el.value.trim();
         el.classList.remove("bad");
@@ -280,6 +289,7 @@ async function save() {
       throw new Error(Array.isArray(d) ? d.map((x) => x.msg || JSON.stringify(x)).join("; ") : d || `HTTP ${r.status}`);
     }
     fields = body.fields;
+    if (body.changed.some((k) => k.endsWith("_api_key"))) loadModels(true);
     draft = {};
     badInputs = {};
     render();
@@ -393,6 +403,7 @@ async function boot() {
   initTheme(s.info.station);
   initStationNav([]); // keeps the chosen station on the nav links
   render();
+  loadModels();
   renderUpdates();
   // Links like /settings#f-ai_provider jump to that setting once the form exists.
   if (location.hash.startsWith("#f-")) document.getElementById(location.hash.slice(1))?.scrollIntoView({ block: "center" });
