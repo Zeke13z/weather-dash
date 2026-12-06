@@ -254,7 +254,9 @@ function renderFooter(status) {
   const src = st.demo ? "Demo (simulated station)"
     : PEER ? `Tempest station ${S.station?.station_id ?? ""} (added station) · live via WebSocket · Forecast: Open-Meteo at its location`
     : `Tempest station ${st.station?.station_id ?? ""} · live via ${st.websocket === "connected" ? "WebSocket" : st.udp === "receiving" ? "LAN UDP" : "REST polling"}`;
-  $("#footer").innerHTML = `${esc(src)} · REST ${st.rest_calls_last_min ?? 0}/${st.rest_budget_per_min ?? 90} calls this minute · ${(st.history_rows || 0).toLocaleString()} observations stored · Forecast: Tempest + Open-Meteo · Aviation: aviationweather.gov · Alerts: NWS`;
+  $("#footer").innerHTML = PEER
+    ? `${esc(src)} · ${(S.peer?.history_rows || 0).toLocaleString()} observations stored for this station`
+    : `${esc(src)} · REST ${st.rest_calls_last_min ?? 0}/${st.rest_budget_per_min ?? 90} calls this minute · ${(st.history_rows || 0).toLocaleString()} observations stored · Forecast: Tempest + Open-Meteo · Aviation: aviationweather.gov · Alerts: NWS`;
   $("#demo").hidden = !st.demo;
 }
 
@@ -304,7 +306,8 @@ async function pushScene() {
 async function boot() {
   let b;
   try { b = await api(q("/api/bootstrap")); }
-  catch (e) { if (PEER) { location.replace("/"); return; } throw e; } // station removed: back to home
+  catch (e) { if (PEER && e.status === 404) { location.replace("/"); return; } throw e; } // station removed: back to home
+  if (PEER && b.view === "home") { location.replace("/"); return; } // that's your own station
   setUnits(b.units);
   Object.assign(S, { current: b.current, rapid: b.rapid, forecast: b.forecast, places: b.places, airports: b.airports, station: b.station, records: b.records, peer: b.peer });
   $("#brand-name").textContent = b.status.station?.name || "Weather";
@@ -315,7 +318,7 @@ async function boot() {
   renderHero(); renderTiles(); renderDays(); renderHourly(); renderCities(); renderRecords(); renderFooter(b.status);
   renderHistory().catch(console.error);
   initScene();
-  wmap = new WeatherMap($("#map"), b.station, b.status.map_base);
+  wmap = new WeatherMap($("#map"), b.station, b.status.map_base, VIEW);
   wmap.drawPlaces(b.places, b.airports);
   if (!PEER) wmap.drawAlerts(b.alerts);
 
@@ -352,6 +355,7 @@ async function boot() {
   connectStream(PEER ? {
     ...common,
     station: (e) => { if (String(e.id) === VIEW) refreshPeer(); },
+    current: () => {}, alerts: () => {}, // home's minute-by-minute events keep the stream watchdog happy
   } : {
     ...common,
     current: (c) => { S.current = c; renderHero(); renderTiles(); pushScene(); },

@@ -25,8 +25,9 @@ const BASES = {
 };
 
 export class WeatherMap {
-  constructor(el, station, baseKey = "auto") {
+  constructor(el, station, baseKey = "auto", view = "home") {
     this.station = station;
+    this.view = view; // "home" or an added station's number: whose lightning to draw
     this.map = L.map(el, { zoomControl: true, attributionControl: true, worldCopyJump: true })
       .setView([station.lat, station.lon], 8);
     const theme = () => document.documentElement.dataset.theme;
@@ -106,7 +107,7 @@ export class WeatherMap {
 
   async loadStrikes() {
     try {
-      const strikes = await api("/api/strikes?hours=3");
+      const strikes = await api(`/api/strikes?hours=3${this.view !== "home" ? `&station=${encodeURIComponent(this.view)}` : ""}`);
       this.drawStrikes(strikes);
     } catch { /* ignore */ }
   }

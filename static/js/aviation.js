@@ -208,7 +208,7 @@ async function renderStationMetar() {
       ${kv("Nearest lightning", Number.isFinite(x.closest_lightning_sm) ? `${fmt.dist(x.closest_lightning_sm)} ${unit.dist}` : "None")}${kv("3 h tendency", Number.isFinite(x.tendency_3h_mb) ? `${fmt.dp(x.tendency_3h_mb / 33.8639)} ${unit.p}` : "--")}
     </div>
     <p class="small faint" style="margin:10px 0 0">${SM.window === 60 ? "Averages of the last 60 minutes" : "Averages of the last 10 minutes"} (${x.count} readings, ending ${fmt.time(x.to_ts)})${age}.
-      Wind is the vector mean; gusts show when peak and lull in the last 10 minutes differ by 10 kt. Rain intensity uses the last 10 minutes, lightning the last 15 (TS within 5 NM, VCTS 5–10 NM).
+      Wind is the vector mean; gusts show when peak and lull in the last 10 minutes differ by 10 kt (${fmt.kt(10)} ${unit.wind}). Rain intensity uses the last 10 minutes, lightning the last 15 (TS within 5 NM, VCTS 5–10 NM).
       No visibility or cloud groups: a Tempest has no sensors for them.${d.note ? ` ${esc(d.note)}.` : ""}</p>`;
 }
 

@@ -5,7 +5,7 @@ export const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
 export async function api(path) {
   const r = await fetch(path, { cache: "no-store" });
-  if (!r.ok) throw new Error(`${path}: ${r.status}`);
+  if (!r.ok) throw Object.assign(new Error(`${path}: ${r.status}`), { status: r.status });
   return r.json();
 }
 

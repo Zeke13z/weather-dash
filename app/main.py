@@ -347,11 +347,12 @@ async def windrose(hours: float = Query(24, gt=0, le=24 * 400)):
 
 
 @app.get("/api/strikes")
-async def strikes(hours: float = Query(3, gt=0, le=72)):
+async def strikes(hours: float = Query(3, gt=0, le=72), station: str = STATION_Q):
+    db = _Pick(station).db
     start = int(time.time() - hours * 3600)
-    rows = svc.db.strikes_since(start)
+    rows = db.strikes_since(start)
     if not rows:
-        obs = svc.db.conn.execute(
+        obs = db.conn.execute(
             "SELECT ts, strike_dist_km, strike_count FROM obs WHERE ts >= ? AND strike_count > 0", (start,)).fetchall()
         rows = [{"ts": o["ts"], "distance_km": o["strike_dist_km"], "count": o["strike_count"]} for o in obs]
     return [{"ts": r["ts"], "distance_sm": wx.km_to_sm(r["distance_km"]), "count": r.get("count", 1)} for r in rows]

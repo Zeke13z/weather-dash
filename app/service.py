@@ -397,12 +397,18 @@ class Service:
         async with self._peers_lock:  # a save during a slow lookup waits its turn
             missing = []
             for p in self.s.tempest_stations:
-                if p.get("device_id") and p.get("lat") is not None:
+                if p.get("device_id") and p.get("lat") is not None and p.get("timezone"):
                     continue
                 try:
-                    p.update(await self.lookup_peer(int(p["id"]), timeout=60))
+                    meta = await self.lookup_peer(int(p["id"]), timeout=60)
                 except ValueError as exc:
                     missing.append(str(exc))
+                    continue
+                if p.get("name") and p["name"] != f"Station {p['id']}":
+                    meta.pop("name", None)  # keep a name the user chose
+                p.update(meta)
+                if p["id"] in self._peer_dbs:
+                    self._peer_dbs[p["id"]].set_location(self._tz_named(p.get("timezone")).key, p.get("elev_m") or 0)
             if missing:
                 self.errors["peers"] = "; ".join(missing)
                 self._peer_retry_at = time.time() + 600  # tick() tries again in 10 min
@@ -411,6 +417,8 @@ class Service:
                 self._peer_retry_at = 0.0
             keep = {p["id"] for p in self.s.tempest_stations}
             self.peer_obs = {k: v for k, v in self.peer_obs.items() if k in keep}
+            for pid in [k for k in self._peer_dbs if k not in keep]:
+                self._peer_dbs.pop(pid).conn.close()  # the file stays, so re-adding keeps its history
             self._restart_peer_feed()
         if refresh_models and self.s.tempest_stations:
             await self._safe(self.poll_models(), "open-meteo")
@@ -446,7 +454,7 @@ class Service:
         if db is None:
             folder = os.path.join(os.path.dirname(os.path.abspath(self.db.path)), "peers")
             os.makedirs(folder, exist_ok=True)
-            tz = peer.get("timezone") or self.s.timezone
+            tz = self._tz_named(peer.get("timezone")).key
             db = History(os.path.join(folder, f"{int(pid)}.db"), tz, peer.get("elev_m") or 0)
             self._peer_dbs[pid] = db
         return db
@@ -931,9 +939,12 @@ class Service:
         db = self.peer_db(p)
         return {
             "kind": "peer", "id": p["id"],
+            # Until Tempest answers the lookup, borrow your location so the sky and map still draw.
             "station": {"name": p.get("name") or f"Station {p['id']}", "station_id": p["id"],
-                        "lat": p.get("lat"), "lon": p.get("lon"), "elev_m": p.get("elev_m"),
-                        "elev_ft": wx.m_to_ft(p.get("elev_m")), "timezone": p.get("timezone") or self.s.timezone,
+                        "lat": p["lat"] if p.get("lat") is not None else self.station.lat,
+                        "lon": p["lon"] if p.get("lon") is not None else self.station.lon,
+                        "elev_m": p.get("elev_m"), "elev_ft": wx.m_to_ft(p.get("elev_m")),
+                        "timezone": self._tz_named(p.get("timezone")).key,
                         "url": f"https://tempestwx.com/station/{p['id']}/"},
             "current": self.peer_current(p), "forecast": self.peer_forecast(p),
             "history_since": db.first_ts(), "history_rows": db.count(),
