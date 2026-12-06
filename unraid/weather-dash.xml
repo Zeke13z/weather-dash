@@ -11,7 +11,7 @@
   <Overview>Tempest weather station dashboard with 3D sky, forecast, history, AI forecaster and aviation page. Most options are on the app's own Settings page.</Overview>
   <Category>Tools:</Category>
   <WebUI>http://[IP]:[PORT:8080]/</WebUI>
-  <Icon>https://raw.githubusercontent.com/Zeke13z/weather-dash/main/static/icon.svg</Icon>
+  <Icon>https://raw.githubusercontent.com/Zeke13z/weather-dash/main/static/icon.png</Icon>
   <Config Name="Tempest token" Target="TEMPEST_TOKEN" Default="" Mode="" Description="Personal access token from tempestwx.com > Settings > Data Authorizations" Type="Variable" Display="always" Required="true" Mask="true"/>
   <Config Name="Web port" Target="PORT" Default="8080" Mode="" Description="Port for the dashboard (host networking)" Type="Variable" Display="always" Required="true" Mask="false">8080</Config>
   <Config Name="Time zone" Target="TZ" Default="America/Chicago" Mode="" Description="" Type="Variable" Display="always" Required="false" Mask="false">America/Chicago</Config>

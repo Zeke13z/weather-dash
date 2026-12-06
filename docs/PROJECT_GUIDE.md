@@ -365,6 +365,7 @@ The full list with comments is in `.env.example`. The real token is also stored 
 2. Copy `unraid/weather-dash.xml` to `/boot/config/plugins/dockerMan/templates-user/my-weather-dash.xml`, then **Docker → Add Container → Template: weather-dash**. Fill in the Tempest token (a masked field), the web port (Zeke: `8765`, because 8080 is taken) and the time zone. Data = `/mnt/user/appdata/weather-dash`. Network is host (needed for the hub's UDP broadcasts).
 3. Less common options can go in `/mnt/user/appdata/weather-dash/.env` (the "Extra settings file", `ENV_FILE=/data/.env`); template values win over it. Almost everything else is on the app's own ⚙ Settings page.
 4. Open `http://<server-ip>:<PORT>` or click **WebUI** on the Docker page. Zeke's is `http://192.168.50.125:8765`.
+5. Moving an existing command-line setup: `unraid/install-template.sh` writes the template from `weather-dash-src/.env` (token, port, time zone, cities, airports; the token is never printed) and copies the other `.env` lines to `/data/.env`. Then stop and remove the old container and **Add Container → weather-dash → Apply**. Turn **Autostart** on. Zeke's server was moved this way on 2026-12-06; the history and settings in `/mnt/user/appdata/weather-dash` were kept.
 
 **The old way (command line):** `/mnt/user/appdata/weather-dash-src` + `./update.sh` builds a local image and runs it with plain `docker`. Unraid shows such a container as "3rd Party" and can't edit it, so don't mix the two: if you switch, stop and remove the old container first (the data folder stays).
 
