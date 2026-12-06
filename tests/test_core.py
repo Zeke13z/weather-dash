@@ -1,5 +1,6 @@
 """Sanity checks for the meteorology and data shaping. Run: python -m pytest -q"""
 import asyncio
+import json
 import os
 import tempfile
 import time
@@ -425,3 +426,169 @@ def test_update_apply_needs_json():
     from app import main
     r = TestClient(main.app).post("/api/update/apply")
     assert r.status_code in (415, 422)
+
+
+def test_secret_settings_are_write_only(tmp_path):
+    import json as _json
+    import stat
+    import pytest
+    from app.settings_store import SettingsStore
+    s = Settings()
+    s.anthropic_api_key = s.gemini_api_key = ""
+    store = SettingsStore(s, str(tmp_path / "w.db"))
+    key = "sk-ant-api03-" + "A" * 30 + "wxyz"
+    store.update({"anthropic_api_key": key, "ai_gemini_model": "gemini-3.8-flash"})
+    assert s.anthropic_api_key == key
+    view = {f["key"]: f for f in store.view()}
+    assert view["anthropic_api_key"]["value"] == "" and view["anthropic_api_key"]["is_set"]
+    assert view["anthropic_api_key"]["hint"] == "wxyz" and key not in _json.dumps(store.view())
+    # Kept out of settings.json, in an owner-only secrets.json
+    assert key not in (tmp_path / "settings.json").read_text()
+    assert _json.loads((tmp_path / "secrets.json").read_text())["anthropic_api_key"] == key
+    assert stat.S_IMODE((tmp_path / "secrets.json").stat().st_mode) == 0o600
+    s2 = Settings()
+    s2.anthropic_api_key = ""
+    SettingsStore(s2, str(tmp_path / "w.db"))
+    assert s2.anthropic_api_key == key and s2.ai_gemini_model == "gemini-3.8-flash"
+    # Bad keys are rejected without echoing what was typed
+    with pytest.raises(ValueError) as e:
+        store.update({"gemini_api_key": "short secret"})
+    assert "short" not in str(e.value)
+    with pytest.raises(ValueError):
+        store.update({"ai_gemini_model": "bad model/../x"})
+    store.update({"anthropic_api_key": None})
+    assert s.anthropic_api_key == "" and "anthropic_api_key" not in _json.loads((tmp_path / "secrets.json").read_text())
+
+
+def _insight_service(tmp):
+    from app.service import Service
+    s = Settings()
+    s.tempest_token = "x"
+    s.db_path = os.path.join(tmp, "ai.db")
+    s.anthropic_api_key = s.gemini_api_key = ""
+    s.ai_provider = "claude-first"
+    s.units_temp, s.units_pressure = "C", "hPa"
+    svc = Service(s)
+    now = int(time.time())
+    for i in range(0, 6 * 3600, 600):  # 6 hours of falling pressure and veering wind
+        ob = [now - 6 * 3600 + i, 1, 3, 6, 150 + i / 360, 3, 995 - i / 1800, 22, 70, 0, 0, 0, 0, 0, 0, 0, 2.6, 10]
+        asyncio.run(svc.handle_message({"type": "obs_st", "obs": [ob], "_source": "websocket"}))
+    return svc
+
+
+def test_insight_facts_units_and_fallback(tmp_path, monkeypatch):
+    from app import insights
+    svc = _insight_service(str(tmp_path))
+    ins = svc.insights
+    assert ins.state("home")["status"] == "no-key" and not ins.due("home")
+    inp = ins._inputs("home")
+    facts = insights.build_facts(**inp, units=svc.s.units())
+    assert facts["units"]["temperature"] == "°C" and facts["units"]["pressure"] == "hPa"
+    assert abs(facts["now"]["temperature"] - 22) < 0.6  # Celsius, as chosen
+    assert facts["now"]["pressure_change"]["last_3h"] < -1  # hPa, falling
+    assert facts["last_24h_3h_averages"]
+
+    calls = []
+
+    async def bad_claude(key, model, f, system=None):
+        calls.append(("claude", key))
+        raise insights.InsightError("Claude rejected the API key")
+
+    async def good_gemini(client, key, model, f, system=None):
+        assert "college professor" in system and "100-200" in system
+        calls.append(("gemini", key))
+        return "Pressure is falling **steadily** as the wind backs; expect showers within 24 hours."
+
+    monkeypatch.setattr(insights, "ask_claude", bad_claude)
+    monkeypatch.setattr(insights, "ask_gemini", good_gemini)
+    svc.s.anthropic_api_key, svc.s.gemini_api_key = "a" * 30, "g" * 30
+    assert ins.plan() == ["claude", "gemini"] and ins.due("home")
+    st = asyncio.run(ins.refresh("home"))
+    assert [c[0] for c in calls] == ["claude", "gemini"]
+    assert st["status"] == "ok" and st["provider"] == "gemini" and "**" not in st["text"]
+    assert not ins.due("home")  # cached until the refresh interval or a real change
+    pub = insights.public(st)
+    assert "sig" not in pub and "notes" not in pub and not pub["stale"]
+
+    # Both fail: the last good text stays up, marked stale
+    async def bad_gemini(client, key, model, f, system=None):
+        raise insights.InsightError("Gemini rate limit or quota reached")
+    monkeypatch.setattr(insights, "ask_gemini", bad_gemini)
+    ins.invalidate()
+    st2 = insights.public(asyncio.run(ins.refresh("home")))
+    assert st2["text"] == st["text"] and st2["stale"] and "quota" in st2["error"]
+    svc.s.ai_show = False
+    assert ins.state("home")["status"] == "off" and not ins.due("home")
+
+
+def test_insight_signature_triggers_early_refresh(tmp_path):
+    from app import insights
+    svc = _insight_service(str(tmp_path))
+    svc.s.gemini_api_key = "g" * 30
+    ins = svc.insights
+    inp = ins._inputs("home")
+    sig = insights.signature(inp["cur"], inp["fc"])
+    now = time.time()
+    ins.cache["home"] = {"text": "x", "ts": now, "tried": now - 20 * 60, "sig": sig}
+    assert not ins.due("home")  # same picture, not yet an hour old
+    ins.cache["home"]["sig"] = ("different",)
+    assert not ins.due("home", now)  # changed: first sighting, wait to see it hold
+    assert not ins.due("home", now + 5 * 60)
+    assert ins.due("home", now + 11 * 60)  # held 10+ minutes, last try 15+ minutes ago
+    ins._early["home"] = [now] * insights.MAX_EARLY_PER_DAY
+    assert not ins.due("home", now + 11 * 60)  # daily cap on early refreshes
+    ins.cache["home"]["tried"] = now - 61 * 60
+    assert ins.due("home", now)  # the regular interval always applies
+    ins.cache["home"]["error"] = "Gemini rate limit"
+    ins.cache["home"]["tried"] = now - 11 * 60
+    assert ins.due("home", now)  # a failed refresh retries after 10 minutes
+    # Station offline: no paid call on old readings
+    svc.last_obs = [now - 3 * 3600] + svc.last_obs[1:]
+    svc._cache.clear()
+    assert not ins.due("home") and ins.state("home")["offline"]
+
+
+def test_model_lists_and_retired_model(tmp_path, monkeypatch):
+    from app import insights
+    svc = _insight_service(str(tmp_path))
+    ins = svc.insights
+    svc.s.anthropic_api_key, svc.s.gemini_api_key = "a" * 30, "g" * 30
+    svc.s.ai_claude_model, svc.s.ai_gemini_model = "claude-opus-4-8", "gemini-flash-latest"
+    lists = ins.model_lists()
+    assert lists["claude"]["source"] == "built-in" and lists["claude"]["using"] == "claude-opus-4-8"
+
+    async def claude_list(key):
+        return [["claude-opus-5-5", "Claude Opus 5.5"], ["claude-haiku-5-5", "Claude Haiku 5.5"]]
+
+    async def gemini_list(client, key):
+        raise insights.InsightError("Gemini rejected the API key")
+
+    monkeypatch.setattr(insights, "list_claude_models", claude_list)
+    monkeypatch.setattr(insights, "list_gemini_models", gemini_list)
+    lists = asyncio.run(ins.check_models())
+    # The saved Claude model is gone from Anthropic's list: flagged, and the newest Opus is used instead
+    assert lists["claude"]["source"] == "live" and not lists["claude"]["chosen_offered"]
+    assert lists["claude"]["using"] == "claude-opus-5-5" and ins.model_for("claude") == "claude-opus-5-5"
+    # Gemini failed: built-in list, the error shown, the chosen model kept
+    assert lists["gemini"]["source"] == "built-in" and "rejected" in lists["gemini"]["error"]
+    assert ins.model_for("gemini") == "gemini-flash-latest"
+    assert "a" * 30 not in json.dumps(lists) and "key_id" not in json.dumps(lists)
+    assert insights.replacement("gemini-3.6-flash", ["gemini-flash-latest", "gemini-3.8-flash-lite", "gemini-3.8-flash"]) == "gemini-flash-latest"
+    # Prompt follows the level and length settings
+    p = insights.system_prompt("pro", "1")
+    assert "exactly 1 sentence" in p and "no definitions" in p
+
+
+def test_model_matching_and_off_migration(tmp_path):
+    from app import insights
+    from app.settings_store import SettingsStore
+    # No same-family model: keep the chosen one rather than jump to a pricier kind
+    assert insights.replacement("claude-haiku-4-5", ["claude-opus-5-5", "claude-sonnet-5-5"]) is None
+    # Dated snapshots count as the same model
+    assert insights.is_offered("claude-opus-4-5", ["claude-opus-5-5-20261101", "claude-opus-4-5-20251101"])
+    (tmp_path / "settings.json").write_text('{"ai_provider": "off"}')
+    s = Settings()
+    s.ai_show = True
+    SettingsStore(s, str(tmp_path / "m.db"))
+    assert s.ai_show is False and s.ai_provider in ("claude-first", "gemini-first", "claude", "gemini")
+    assert json.loads((tmp_path / "settings.json").read_text()) == {"ai_show": False}

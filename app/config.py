@@ -63,6 +63,9 @@ UNIT_CHOICES = {
     "units_distance": ["SM", "mi", "km", "NM"],
     "units_altitude": ["ft", "m"],
     "map_base": ["auto", "osm", "satellite", "topo", "esri-gray", "esri-dark"],
+    "ai_provider": ["claude-first", "gemini-first", "claude", "gemini"],
+    "ai_level": ["100", "100-200", "200", "pro"],
+    "ai_sentences": ["1", "2", "3"],
 }
 
 
@@ -72,6 +75,11 @@ def _choice(name: str, default: str, choices: list[str]) -> str:
         if v.lower() == c.lower():
             return c
     return default
+
+
+def _model_id(v: str, default: str) -> str:
+    v = (v or "").strip()
+    return v if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{1,63}", v) else default
 
 
 def _metar_ident(v: str) -> str:
@@ -190,6 +198,18 @@ class Settings:
     units_altitude: str = field(default_factory=lambda: _choice("UNITS_ALTITUDE", "ft", UNIT_CHOICES["units_altitude"]))
 
     map_base: str = field(default_factory=lambda: _choice("MAP_BASE", "auto", UNIT_CHOICES["map_base"]))
+
+    # AI weather insight. Keys are normally typed on the Settings page (saved in
+    # secrets.json next to the database, never shown again); env vars also work.
+    ai_show: bool = field(default_factory=lambda: _bool("AI_SHOW", _env("AI_PROVIDER").lower() != "off"))
+    ai_provider: str = field(default_factory=lambda: _choice("AI_PROVIDER", "claude-first", UNIT_CHOICES["ai_provider"]))
+    ai_level: str = field(default_factory=lambda: _choice("AI_LEVEL", "100-200", UNIT_CHOICES["ai_level"]))
+    ai_sentences: str = field(default_factory=lambda: _choice("AI_SENTENCES", "3", UNIT_CHOICES["ai_sentences"]))
+    ai_refresh_minutes: int = field(default_factory=lambda: min(360, max(30, _int("AI_REFRESH_MINUTES", 60))))
+    ai_claude_model: str = field(default_factory=lambda: _model_id(_env("AI_CLAUDE_MODEL"), "claude-opus-5-5"))
+    ai_gemini_model: str = field(default_factory=lambda: _model_id(_env("AI_GEMINI_MODEL"), "gemini-flash-latest"))
+    anthropic_api_key: str = field(default_factory=lambda: _env("ANTHROPIC_API_KEY"))
+    gemini_api_key: str = field(default_factory=lambda: _env("GEMINI_API_KEY"))
 
     def units(self) -> dict:
         return {"temp": self.units_temp, "wind": self.units_wind, "pressure": self.units_pressure,

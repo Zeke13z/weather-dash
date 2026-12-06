@@ -386,3 +386,13 @@ table.cmp td.hi { background: color-mix(in srgb, var(--good) 14%, transparent); 
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
 }
+
+/* AI insight (home page, under the hero) */
+.ai-card { margin-top: 14px; border-left: 3px solid var(--accent); }
+.ai-card[hidden] { display: none; }
+.ai-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; }
+.ai-head b { font-weight: 600; }
+.ai-badge { font-size: 10.5px; font-weight: 700; letter-spacing: .06em; padding: 1px 6px; border-radius: 6px;
+  color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.ai-text { margin: 8px 0 0; font-size: 15.5px; line-height: 1.55; }
+.ai-text.dim { color: var(--text-secondary); font-size: 14px; }
