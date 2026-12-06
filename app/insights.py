@@ -78,7 +78,13 @@ _LEVEL_TEXT = {
 }
 
 
-def system_prompt(level: str = "100-200", sentences: str = "3") -> str:
+NOTE_TOPICS = {
+    "wind": "Wind", "feels_like": "Feels like", "humidity": "Humidity", "pressure": "Pressure",
+    "rain": "Rain", "lightning": "Lightning", "sun_uv": "Sun and UV", "moon": "Moon",
+}
+
+
+def system_prompt(level: str = "100-200", sentences: str = "3", outlook: bool = False, notes: bool = False) -> str:
     n = {"1": "exactly 1 sentence (at most about 35 words)", "2": "1 or 2 sentences (at most about 55 words)"}.get(
         sentences, "1 to 3 sentences (at most about 80 words)")
     return f"""You are the world's greatest weatherman: dual PhDs from Embry-Riddle in Meteorology and \
@@ -97,10 +103,68 @@ Rules:
 - Plain text: no markdown, no lists, no greeting, no sign-off.
 - Use only the numbers in the snapshot and write them in the units it gives. Don't invent data.
 - If nothing meaningful is changing, say what is keeping the pattern steady and how long that should last.
-- Times are local to the station."""
+- Times are local to the station.""" + _blocks_prompt(outlook, notes)
+
+
+def _blocks_prompt(outlook: bool, notes: bool) -> str:
+    if not (outlook or notes):
+        return ""
+    keys = ['"insight": the explanation described above']
+    if outlook:
+        keys += ['"today": a basic outlook for the rest of today and tonight, 1 or 2 sentences',
+                 '"next_3_days": a basic outlook for the next 3 days, 2 or 3 sentences, naming the days']
+    if notes:
+        topics = ", ".join(f'"{k}" ({v})' for k, v in NOTE_TOPICS.items())
+        keys.append(f'"notes": an object with one short note (1 or 2 sentences, at most about 35 words) for each of '
+                    f'these dashboard tiles: {topics}. Explain what the current reading means and how it ties into '
+                    "the current or coming forecast. When a tile has nothing interesting going on (for example UV "
+                    "0 at night, no rain, no lightning, calm wind), give a fun, true fact about that topic instead, "
+                    "at the same course level. Don't repeat the same idea in two notes")
+    return ("\n\nAnswer with only a JSON object (no code fence, no other text) with these keys:\n- "
+            + "\n- ".join(keys) + "\nEvery value is plain text following the rules above.")
 
 
 SYSTEM = system_prompt()
+
+
+def moon_info(ts: float) -> dict:
+    """Moon phase from the mean synodic month (good to well under a day)."""
+    synodic = 29.530588853
+    age = ((ts - 947182440) / 86400) % synodic  # days since the new moon of 2000-01-06 18:14 UTC
+    f = age / synodic
+    illum = (1 - math.cos(2 * math.pi * f)) / 2
+    names = ["new moon", "waxing crescent", "first quarter", "waxing gibbous", "full moon",
+             "waning gibbous", "last quarter", "waning crescent"]
+    name = names[int((f * 8 + 0.5) % 8)]
+    to_full = ((0.5 - f) % 1) * synodic
+    to_new = ((1 - f) % 1) * synodic
+    return {"phase": name, "illuminated_pct": round(illum * 100), "age_days": round(age, 1),
+            "days_to_full": round(to_full, 1), "days_to_new": round(to_new, 1)}
+
+
+def parse_answer(raw: str) -> dict:
+    """The model's answer as {"text", "today", "next_3_days", "notes"}. A plain-text answer
+    (or one that isn't valid JSON) becomes just the main text."""
+    raw = (raw or "").strip()
+    data = None
+    if "{" in raw:
+        body = raw[raw.find("{"):raw.rfind("}") + 1]
+        try:
+            data = json.loads(body)
+        except ValueError:
+            data = None
+    if not isinstance(data, dict):
+        return {"text": _clean(raw)}
+    out: dict[str, Any] = {"text": _clean(str(data.get("insight") or ""))}
+    for k in ("today", "next_3_days"):
+        v = data.get(k)
+        if isinstance(v, str) and v.strip():
+            out[k] = _clean(v)[:600]
+    notes = data.get("notes")
+    if isinstance(notes, dict):
+        out["notes"] = {k: _clean(v)[:400] for k, v in notes.items()
+                        if k in NOTE_TOPICS and isinstance(v, str) and v.strip()}
+    return out
 
 
 class InsightError(Exception):
@@ -337,10 +401,22 @@ def build_facts(*, name: str, cur: Optional[dict], fc: dict, model_now: Optional
         }.items() if v is not None})
     if days:
         facts["next_days"] = days
+    today = (fc.get("daily") or [{}])[0]
+    facts["sun_and_moon"] = {k: v for k, v in {
+        "sunrise": _clock(today.get("sunrise")), "sunset": _clock(today.get("sunset")),
+        "uv_max_today": today.get("uv"), **moon_info(ts),
+    }.items() if v is not None}
     warn = [a.get("event") for a in alerts if a.get("event")]
     if warn:
         facts["active_alerts"] = warn[:6]
     return facts
+
+
+def _clock(iso: Optional[str]) -> Optional[str]:
+    try:
+        return datetime.fromisoformat(iso).strftime("%I:%M %p").lstrip("0") if iso else None
+    except (TypeError, ValueError):
+        return None
 
 
 def signature(cur: Optional[dict], fc: dict) -> tuple:
@@ -362,7 +438,14 @@ def signature(cur: Optional[dict], fc: dict) -> tuple:
 
 def _prompt(facts: dict) -> str:
     return ("Station snapshot (JSON):\n" + json.dumps(facts, separators=(",", ":"), default=str)
-            + "\n\nWrite the insight now.")
+            + "\n\nWrite your answer now.")
+
+
+def _raw(text: str) -> str:
+    text = (text or "").strip()
+    if not text:
+        raise InsightError("the model sent back an empty answer")
+    return text
 
 
 def _clean(text: str) -> str:
@@ -399,7 +482,7 @@ async def ask_claude(key: str, model: str, facts: dict, system: str = SYSTEM) ->
         raise InsightError("the anthropic package isn't installed yet (restart the container to install it)") from None
     client = anthropic.AsyncAnthropic(api_key=key, max_retries=1, timeout=90.0)
     args: dict[str, Any] = {
-        "model": model, "max_tokens": 4000, "system": system,
+        "model": model, "max_tokens": 6000, "system": system,
         "messages": [{"role": "user", "content": _prompt(facts)}],
         "output_config": {"effort": "low"},
     }
@@ -437,7 +520,7 @@ async def ask_claude(key: str, model: str, facts: dict, system: str = SYSTEM) ->
         err = InsightError("Claude declined this request")
         err.cost = cost  # billed all the same
         raise err
-    return _clean("".join(b.text for b in resp.content if b.type == "text")), used, cost
+    return _raw("".join(b.text for b in resp.content if b.type == "text")), used, cost
 
 
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -447,7 +530,8 @@ async def ask_gemini(client: httpx.AsyncClient, key: str, model: str, facts: dic
     body = {
         "systemInstruction": {"parts": [{"text": system}]},
         "contents": [{"role": "user", "parts": [{"text": _prompt(facts)}]}],
-        "generationConfig": {"maxOutputTokens": 4000},
+        "generationConfig": {"maxOutputTokens": 6000,
+                             **({"responseMimeType": "application/json"} if '"insight"' in system else {})},
     }
     try:
         # The key goes in a header, never in the URL, so it can't end up in a log line.
@@ -482,7 +566,7 @@ async def ask_gemini(client: httpx.AsyncClient, key: str, model: str, facts: dic
         reason = (data.get("promptFeedback") or {}).get("blockReason")
         raise InsightError(f"Gemini returned no answer{f' ({reason})' if reason else ''}")
     parts = (cands[0].get("content") or {}).get("parts") or []
-    return _clean("".join(p.get("text", "") for p in parts if not p.get("thought")))
+    return _raw("".join(p.get("text", "") for p in parts if not p.get("thought")))
 
 
 # ---- live model lists --------------------------------------------------------
@@ -811,7 +895,7 @@ class Insights:
             self._early.setdefault(key, []).append(time.time())
         self._new_sig.pop(key, None)
         s = self.svc.s
-        system = system_prompt(s.ai_level, s.ai_sentences)
+        system = system_prompt(s.ai_level, s.ai_sentences, s.ai_outlook, s.ai_tile_notes)
         errors = []
         try:
             for prov in self.allowed():
@@ -823,7 +907,7 @@ class Insights:
                         model = self.model_for("gemini")
                         text = await ask_gemini(self.svc.client, s.gemini_api_key, model, facts, system)
                         self.usage.record("gemini")
-                    text = _clean(text)
+                    answer = parse_answer(text)
                 except QuotaError as exc:
                     self.usage.block(prov, exc.until, str(exc))
                     name, msg = ("Claude" if prov == "claude" else "Gemini"), str(exc)
@@ -844,9 +928,9 @@ class Insights:
                 now = time.time()
                 # Settings changed while we waited: show this answer but refresh again right away.
                 tried = now if gen == self._gen else 0
-                self.cache[key] = {"text": text, "provider": prov, "model": model, "ts": now, "tried": tried,
+                self.cache[key] = {**answer, "provider": prov, "model": model, "ts": now, "tried": tried,
                                    "obs_ts": inp["cur"]["ts"], "sig": signature(inp["cur"], inp["fc"]),
-                                   "notes": errors}
+                                   "fallback_errors": errors}
                 break
             else:
                 prev = self.cache.get(key) or {}
@@ -938,7 +1022,8 @@ class Insights:
 
 def public(st: dict) -> dict:
     """What the browser gets (no internal bookkeeping)."""
-    keep = ("status", "text", "provider", "model", "ts", "error", "busy", "offline", "limited")
+    keep = ("status", "text", "today", "next_3_days", "notes", "provider", "model", "ts", "error", "busy",
+            "offline", "limited")
     out = {k: st[k] for k in keep if k in st}
     if "sig" in st or "tried" in st:
         out["stale"] = bool(st.get("error")) and bool(st.get("text"))

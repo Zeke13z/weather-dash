@@ -508,7 +508,7 @@ def test_insight_facts_units_and_fallback(tmp_path, monkeypatch):
     assert st["status"] == "ok" and st["provider"] == "gemini" and "**" not in st["text"]
     assert not ins.due("home")  # cached until the refresh interval or a real change
     pub = insights.public(st)
-    assert "sig" not in pub and "notes" not in pub and not pub["stale"]
+    assert "sig" not in pub and "fallback_errors" not in pub and not pub["stale"]
 
     # Both fail: the last good text stays up, marked stale
     async def bad_gemini(client, key, model, f, system=None):
@@ -730,3 +730,31 @@ def test_ai_only_while_someone_is_looking(tmp_path, monkeypatch):
     assert kicked == []
     asyncio.run(route.endpoint(station="home", view=True))
     assert kicked == ["home"]
+
+
+def test_ai_outlook_and_tile_notes(tmp_path, monkeypatch):
+    from app import insights
+    # The prompt asks for JSON blocks only when they're switched on
+    assert "JSON object" not in insights.system_prompt("100-200", "3", False, False)
+    p = insights.system_prompt("100-200", "3", True, True)
+    assert '"next_3_days"' in p and '"sun_uv"' in p and "fun, true fact" in p
+    # Answers: JSON with blocks, JSON in a code fence, and plain text all work
+    a = insights.parse_answer('```json\n{"insight": "A **front** nears.", "today": "Clouds.", '
+                              '"next_3_days": "Rain Mon.", "notes": {"wind": "Calm.", "made_up": "x", "moon": 5}}\n```')
+    assert a == {"text": "A front nears.", "today": "Clouds.", "next_3_days": "Rain Mon.", "notes": {"wind": "Calm."}}
+    assert insights.parse_answer("Just a sentence.") == {"text": "Just a sentence."}
+    m = insights.moon_info(1796544000)  # 2026-12-06 (a waning crescent, new moon on the 9th)
+    assert m["phase"] == "waning crescent" and 5 <= m["illuminated_pct"] <= 20 and m["days_to_new"] < 4
+
+    svc = _insight_service(str(tmp_path))
+    svc.s.gemini_api_key, svc.s.ai_provider = "g" * 30, "gemini"
+    facts = insights.build_facts(**svc.insights._inputs("home"), units=svc.s.units())
+    assert "phase" in facts["sun_and_moon"]
+
+    async def gemini(client, key, model, f, system=None):
+        assert '"notes"' in system
+        return '{"insight": "Falling pressure.", "today": "Breezy.", "notes": {"pressure": "Falling fast."}}'
+
+    monkeypatch.setattr(insights, "ask_gemini", gemini)
+    st = insights.public(asyncio.run(svc.insights.refresh("home")))
+    assert st["text"] == "Falling pressure." and st["today"] == "Breezy." and st["notes"] == {"pressure": "Falling fast."}

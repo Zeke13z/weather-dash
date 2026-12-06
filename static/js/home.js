@@ -26,7 +26,12 @@ async function loadInsight(pushed) {
   renderInsight(st);
 }
 function renderInsight(st) {
-  const card = $("#ai-card"), text = $("#ai-text"), meta = $("#ai-meta");
+  const card = $("#ai-card"), text = $("#ai-text"), meta = $("#ai-meta"), out = $("#ai-outlook");
+  S.insight = st && st.text ? st : null;
+  addTileNotes();
+  out.hidden = !(st?.today || st?.next_3_days);
+  out.innerHTML = [["Today", st?.today], ["Next 3 days", st?.next_3_days]].filter(([, v]) => v)
+    .map(([k, v]) => `<div><b>${k}</b><p>${esc(v)}</p></div>`).join("");
   if (!st || st.status === "off") { card.hidden = true; return; }
   card.hidden = false;
   text.classList.toggle("dim", !st.text);
@@ -140,6 +145,19 @@ function renderTiles() {
     <div class="card tile"><h3>Moon</h3><div class="value" style="font-size:24px">${moonPhaseName(moon.phase)}</div>
       <div class="detail"><div><span>Illuminated</span><b>${Math.round(moon.illumination * 100)}%</b></div>
       <div><span>Position</span><b>${moon.elevation > 0 ? `${Math.round(moon.elevation)}° up, ${cardinal(moon.azimuth)}` : "Below horizon"}</b></div></div></div>`;
+  addTileNotes();
+}
+
+// The forecaster's short note under each tile (from the same AI answer as the card).
+const NOTE_KEYS = { "Wind": "wind", "Feels like": "feels_like", "Humidity": "humidity", "Pressure": "pressure",
+  "Rain": "rain", "Lightning": "lightning", "Sun & UV": "sun_uv", "Moon": "moon" };
+function addTileNotes() {
+  const notes = S.insight?.notes || {};
+  for (const tile of $$("#tiles .tile")) {
+    tile.querySelector(".prof-note")?.remove();
+    const key = NOTE_KEYS[tile.querySelector("h3")?.textContent.trim()];
+    if (key && notes[key]) tile.insertAdjacentHTML("beforeend", `<p class="prof-note"><span aria-hidden="true">🎓</span> ${esc(notes[key])}</p>`);
+  }
 }
 
 function updateWindLive(r) {

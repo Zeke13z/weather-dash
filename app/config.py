@@ -205,6 +205,8 @@ class Settings:
     ai_show: bool = field(default_factory=lambda: _bool("AI_SHOW", _env("AI_PROVIDER").lower() != "off"))
     ai_provider: str = field(default_factory=lambda: _choice("AI_PROVIDER", "claude-first", UNIT_CHOICES["ai_provider"]))
     ai_level: str = field(default_factory=lambda: _choice("AI_LEVEL", "100-200", UNIT_CHOICES["ai_level"]))
+    ai_outlook: bool = field(default_factory=lambda: _bool("AI_OUTLOOK", True))
+    ai_tile_notes: bool = field(default_factory=lambda: _bool("AI_TILE_NOTES", True))
     ai_sentences: str = field(default_factory=lambda: _choice("AI_SENTENCES", "3", UNIT_CHOICES["ai_sentences"]))
     ai_refresh_minutes: int = field(default_factory=lambda: min(360, max(30, _int("AI_REFRESH_MINUTES", 60))))
     # Limits (Settings > AI limits). 0 = no limit.

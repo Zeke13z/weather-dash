@@ -281,6 +281,9 @@ A "Forecaster's take" card under the 3D sky: a short explanation from an AI play
 - **Claude model / Gemini model:** dropdowns filled **live** from each provider with the saved key (`/api/ai-models`), so new models appear and retired ones drop off. The list is re-checked once a day and by the "Check for new models" link. If the saved model has been retired, the page says so and the app uses the newest model of the same family (Opus → newest Opus, Flash → newest Flash) until you pick one. Without a key, a built-in list is shown (see rule 8 at the end of this guide).
 - **Explanation level:** like a college course: Intro (100-level), Intro to sophomore (100-200, the default), Sophomore (200-level), or Pilot / meteorologist.
 - **Length:** 1 sentence, up to 2, or 1 to 3 (default).
+- **Today and 3-day outlook** (on by default): two short outlooks under the main explanation on the card.
+- **Professor's notes on the tiles** (on by default): a 🎓 note at the bottom of the Wind, Feels like, Humidity, Pressure, Rain, Lightning, Sun & UV and Moon tiles. Each says what the reading means for the current or coming forecast, or gives a fun, true fact about that topic when nothing much is happening (UV 0 at night, no rain, calm wind).
+- All of it comes from **one AI call**: with outlook or notes on, the model answers with a JSON object (`insight`, `today`, `next_3_days`, `notes`), parsed by `parse_answer()`. A plain-text answer still works and becomes just the main text. Gemini is asked for JSON output directly. Answers are longer, so each call costs a bit more (roughly double the output for Claude), but there are no extra calls.
 
 **Limits (⚙ Settings → AI limits):**
 - **Limits preset:** picking one fills in the fields below; changing any of them makes it "Custom".
@@ -297,7 +300,7 @@ A "Forecaster's take" card under the 3D sky: a short explanation from an AI play
 
 **How keys are kept:** they are the one exception to "no secrets on the Settings page." The fields are write-only: saved in `secrets.json` next to `settings.json` (owner read/write only, never in `settings.json`), never sent back to the browser (the page only sees "saved, ends …abcd"), and never logged. "Remove saved key" deletes it. `ANTHROPIC_API_KEY` / `GEMINI_API_KEY` in `.env` also work.
 
-**What the model sees** (`build_facts` in `insights.py`): current readings, 1/3/6/12/24-hour pressure change, temperature and wind trend, rain and lightning, the last 24 hours in 3-hour blocks, the model's cloud layers/CAPE/freezing level, the next 48 hours in 3-hour steps, the next 4 days, and active alerts. Numbers are already in the chosen units so the AI never converts. The persona, level and length are in `system_prompt()`.
+**What the model sees** (`build_facts` in `insights.py`): current readings, 1/3/6/12/24-hour pressure change, temperature and wind trend, rain and lightning, the last 24 hours in 3-hour blocks, the model's cloud layers/CAPE/freezing level, the next 48 hours in 3-hour steps, the next 4 days, today's sunrise, sunset and peak UV, the moon phase (`moon_info()`: phase, % lit, days to full and new), and active alerts. Numbers are already in the chosen units so the AI never converts. The persona, level and length are in `system_prompt()`.
 
 **Calls:** Claude through the `anthropic` package at low effort, with Anthropic's server-side fallback if a request is declined (not on Haiku). Gemini over plain HTTPS with the key in a header, never in the URL.
 
@@ -463,6 +466,7 @@ Ideas that fit this project. Agents: add new ones here, and suggest them to Zeke
 Newest first. **Add an entry for every push to `main`** (see the rules below).
 
 ### 2026-12-06 · AI limits and presets
+- The forecaster's card adds a **Today** and **Next 3 days** outlook, and a short "professor's note" appears on each weather tile (what the reading means, or a fun fact when nothing's happening). Both are settings, and both come in the same AI call.
 - New ⚙ Settings → **AI limits** group: per-day caps for Gemini and Claude, a Claude monthly budget, early refreshes per day, and on/off for added stations' insights. Presets fill them in, including **Gemini free tier**. See [5.7](#57-ai-insight-home-page).
 - "Only while someone is looking" (on by default): the AI is asked only while a home page is open and visible, so nothing is spent when nobody's reading.
 - When Google or Anthropic says a quota is used up, the app pauses that provider until it resets and uses the other one. Usage shows on the Settings page.
