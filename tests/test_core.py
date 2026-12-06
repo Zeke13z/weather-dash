@@ -888,3 +888,16 @@ def test_gemini4_price_order_and_low_thinking():
 
     assert asyncio.run(run()) == "Ok." and seen == [{"thinkingLevel": "low"}, None]
     assert not insights._gemini_low_thinking("gemini-2.5-flash")
+
+
+def test_hydrogen_variants_and_missing_default():
+    from app import insights
+    offered = ["gemini-flash-latest", "gemini-4-argon", "gemini-4-hydrogen-001", "gemini-3.8-flash", "gemini-3.6-flash",
+               "gemini-3.5-flash-lite"]
+    # a Hydrogen snapshot never rolls up to Argon
+    assert "gemini-4-argon" not in insights.rolldown_chain("gemini", "gemini-4-hydrogen-001", offered)
+    # a key without Hydrogen: the default is swapped for the newest Flash, and roll-down keeps the Flashes
+    assert insights.replacement("gemini-4-hydrogen", ["gemini-flash-latest", "gemini-4-argon", "gemini-3.8-flash"]) == "gemini-flash-latest"
+    assert insights.rolldown_chain("gemini", "gemini-4-hydrogen", offered[:2] + offered[3:]) == [
+        "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]
+    assert insights.replacement("claude-opus-4-8", ["claude-opus-5-5"]) == "claude-opus-5-5"

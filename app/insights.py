@@ -722,11 +722,11 @@ def is_offered(model: str, offered: list[str]) -> bool:
 def replacement(model: str, offered: list[str]) -> Optional[str]:
     """The newest offered model of the same family (opus, flash...). None when there is no
     same-family model: then the chosen one is kept, never swapped for a pricier kind."""
-    fam = next((f for f in _FAMILIES if f in model), None)
+    fam = _family(model)
     if not fam:
         return None
     for mid in offered:
-        if fam in mid and not (fam == "flash" and "flash-lite" in mid):
+        if _family(mid) == fam:
             return mid
     return None
 
@@ -735,21 +735,26 @@ _CLAUDE_RANK = {"fable": 0, "opus": 1, "sonnet": 2, "haiku": 3}
 _GEMINI_RANK = {"pro": 0, "flash": 1, "flash-lite": 2}  # unknown names count as top tier
 # Gemini 4 uses names instead of Pro/Flash. By price (December 2026, per million tokens in/out):
 # Argon and Carbon $4/$20, Neon $3/$15, Hydrogen $1.50/$7.50 (the only one with a free tier).
-# Agents: re-check with the model lists (rule 8).
+# Agents: re-check with the model lists (CLAUDE.md rule 6).
 _GEMINI_NAMED = {"argon": 0, "carbon": 0, "neon": 0.5, "hydrogen": 1}
 MAX_CHAIN = 5  # most models tried for one insight
 _GEMINI_BARE = re.compile(r"^gemini-\d+(\.\d+)?-(pro|flash|flash-lite|[a-z]+)$")
 
 
+# Gemini 4 names stand in for the old kinds: Argon, Carbon and Neon are Pro-class, Hydrogen Flash-class.
+_NAMED_FAMILY = {"argon": "pro", "carbon": "pro", "neon": "pro", "hydrogen": "flash"}
+
+
 def _family(model: str) -> Optional[str]:
-    return next((f for f in _FAMILIES if f in model), None)
+    named = next((_NAMED_FAMILY[p] for p in model.split("-") if p in _NAMED_FAMILY), None)
+    return named or next((f for f in _FAMILIES if f in model), None)
 
 
 def _gemini_tier(mid: str) -> float:
     """0 = priciest tier (Pro, Argon, Carbon); higher = cheaper."""
-    name = mid.rsplit("-", 1)[-1]
-    if name in _GEMINI_NAMED:
-        return _GEMINI_NAMED[name]
+    named = next((_GEMINI_NAMED[p] for p in mid.split("-") if p in _GEMINI_NAMED), None)
+    if named is not None:  # also for snapshots and previews such as gemini-4-hydrogen-001
+        return named
     return _GEMINI_RANK.get(_family(mid) or "", 0)
 
 
