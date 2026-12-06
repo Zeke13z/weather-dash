@@ -62,7 +62,7 @@ FIELDS: list[dict[str, Any]] = [
     {"key": "ai_claude_model", "label": "Claude model", "group": "AI insight", "type": "model", "provider": "claude", "live": True,
      "help": "The list comes live from Anthropic, so new models show up and retired ones drop off. Rough cost at the hourly default: Opus about 1-2 cents per insight ($5-15 a month), Sonnet about half, Haiku well under $1 a month."},
     {"key": "ai_gemini_model", "label": "Gemini model", "group": "AI insight", "type": "model", "provider": "gemini", "live": True,
-     "help": "The list comes live from Google. gemini-flash-latest always points at Google's newest Flash model; Gemini 4 Argon is Google's top reasoning model."},
+     "help": "The list comes live from Google. Gemini 4 Hydrogen (the default) is the cheapest Gemini 4 and the only one with a free tier; Neon costs about twice as much, Carbon and Argon about 2.7 times. gemini-flash-latest always points at Google's newest Flash model."},
     {"key": "ai_model_rolldown", "label": "Roll down on rate limits", "group": "AI insight", "type": "bool", "live": True,
      "help": "Use the model picked above first. When it hits a rate limit or its daily quota, try the next lower model of the same AI (never a pricier one), and go back to the top one once its quota resets. Gemini's free quota is per model, so this gets more insights a day. Off: only the picked model."},
     {"key": "ai_level", "label": "Explanation level", "group": "AI insight", "type": "choice", "live": True,

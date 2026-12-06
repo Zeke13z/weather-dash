@@ -807,13 +807,13 @@ def test_model_rolldown_and_sentence_counts(tmp_path, monkeypatch):
 
     monkeypatch.setattr(insights, "ask_gemini", gemini)
     st = asyncio.run(svc.insights.refresh("home"))
-    assert calls == ["gemini-4-argon", "gemini-3.8-flash"] and st["model"] == "gemini-3.8-flash"
+    assert calls == ["gemini-4-argon", "gemini-4-carbon"] and st["model"] == "gemini-4-carbon"
     assert st["text"] == "From the backup model."
     # Next time the paused model is skipped without a call
     calls.clear()
     svc.insights.invalidate()
     asyncio.run(svc.insights.refresh("home"))
-    assert calls == ["gemini-3.8-flash"]
+    assert calls == ["gemini-4-carbon"]
     assert svc.insights.usage.summary()["gemini"]["paused_models"][0]["model"] == "gemini-4-argon"
     # Roll-down off: only the picked model, so Gemini counts as limited while it's paused
     svc.s.ai_model_rolldown = False
@@ -861,4 +861,30 @@ def test_rolldown_skips_model_the_key_cant_use(tmp_path, monkeypatch):
 
     monkeypatch.setattr(insights, "ask_gemini", gemini)
     st = asyncio.run(svc.insights.refresh("home"))
-    assert calls == ["gemini-4-argon", "gemini-3.8-flash"] and st["text"] == "Fine."
+    assert calls == ["gemini-4-argon", "gemini-4-carbon"] and st["text"] == "Fine."
+
+
+def test_gemini4_price_order_and_low_thinking():
+    import httpx
+    from app import insights
+    g4 = ["gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
+    # Hydrogen never rolls up to the pricier Neon; Argon goes down by price
+    assert insights.rolldown_chain("gemini", "gemini-4-hydrogen", g4) == ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
+    assert insights.rolldown_chain("gemini", "gemini-4-argon", g4) == [
+        "gemini-4-argon", "gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash"]
+    # Low thinking is asked for; a model that refuses it is asked again without
+    seen = []
+
+    def handler(req):
+        body = json.loads(req.content)
+        seen.append(body["generationConfig"].get("thinkingConfig"))
+        if body["generationConfig"].get("thinkingConfig"):
+            return httpx.Response(400, json={"error": {"message": "Thinking level is not supported for this model."}})
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "Ok."}]}}]})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            return await insights.ask_gemini(c, "k" * 30, "gemini-9-test", {"a": 1})
+
+    assert asyncio.run(run()) == "Ok." and seen == [{"thinkingLevel": "low"}, None]
+    assert not insights._gemini_low_thinking("gemini-2.5-flash")

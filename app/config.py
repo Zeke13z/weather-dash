@@ -222,7 +222,7 @@ class Settings:
     ai_early_max: int = field(default_factory=lambda: min(24, max(0, _int("AI_EARLY_MAX", 8))))
     ai_peers: bool = field(default_factory=lambda: _bool("AI_PEERS", True))
     ai_claude_model: str = field(default_factory=lambda: _model_id(_env("AI_CLAUDE_MODEL"), "claude-opus-5-5"))
-    ai_gemini_model: str = field(default_factory=lambda: _model_id(_env("AI_GEMINI_MODEL"), "gemini-flash-latest"))
+    ai_gemini_model: str = field(default_factory=lambda: _model_id(_env("AI_GEMINI_MODEL"), "gemini-4-hydrogen"))
     anthropic_api_key: str = field(default_factory=lambda: _env("ANTHROPIC_API_KEY"))
     gemini_api_key: str = field(default_factory=lambda: _env("GEMINI_API_KEY"))
 
