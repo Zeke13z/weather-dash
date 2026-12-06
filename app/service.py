@@ -93,6 +93,8 @@ class Service:
         self._peer_models: dict[int, dict] = {}
         self.peer_ws_status = "off"
         self._peer_task: Optional[asyncio.Task] = None
+        self._peers_lock = asyncio.Lock()
+        self._peer_retry_at = 0.0
         self.tasks: list[asyncio.Task] = []
 
     # ---- pub/sub for Server-Sent Events -------------------------------------
@@ -354,17 +356,23 @@ class Service:
     async def tick(self) -> None:
         """Periodic housekeeping: re-evaluate alerts so they expire on time."""
         self.publish("alerts", self.alerts())
+        if self._peer_retry_at and time.time() > self._peer_retry_at and not self._peers_lock.locked():
+            self._peer_retry_at = 0.0
+            self.tasks = [t for t in self.tasks if not t.done()]
+            self.tasks.append(asyncio.create_task(self._safe(self.peers_changed(refresh_models=True), "peers")))
 
     # ---- other people's stations (Compare page) ------------------------------
 
-    async def lookup_peer(self, station_id: int) -> dict:
+    async def lookup_peer(self, station_id: int, timeout: float = 15) -> dict:
         """Name, location and device of any public Tempest station (1 REST call)."""
         if not self.rest:
             raise ValueError("Adding Tempest stations needs a Tempest token (the demo can't look them up)")
         try:
-            data = await self.rest.station_meta(station_id)
+            data = await asyncio.wait_for(self.rest.station_meta(station_id), timeout)
+        except asyncio.TimeoutError:
+            raise ValueError("Tempest didn't answer. Try again in a minute.") from None
         except RuntimeError as exc:
-            if "404" in str(exc) or "401" in str(exc) or "403" in str(exc):
+            if any(f"HTTP {code}" in str(exc) for code in (401, 403, 404)):
                 raise ValueError(f"Station {station_id} wasn't found, or it isn't public") from None
             raise ValueError("Tempest didn't answer. Try again in a minute.") from None
         stations = data.get("stations") or []
@@ -379,22 +387,25 @@ class Service:
         """Fill in missing names/locations, restart the peers' live feed, refresh models."""
         if self.s.is_demo:
             return
-        missing = []
-        for p in self.s.tempest_stations:
-            if p.get("device_id") and p.get("lat") is not None:
-                continue
-            try:
-                p.update(await self.lookup_peer(int(p["id"])))
-            except ValueError as exc:
-                missing.append(str(exc))
-        if missing:
-            self.errors["peers"] = "; ".join(missing)
-        else:
-            self.errors.pop("peers", None)
-        keep = {p["id"] for p in self.s.tempest_stations}
-        self.peer_obs = {k: v for k, v in self.peer_obs.items() if k in keep}
-        self._restart_peer_feed()
-        if refresh_models:
+        async with self._peers_lock:  # a save during a slow lookup waits its turn
+            missing = []
+            for p in self.s.tempest_stations:
+                if p.get("device_id") and p.get("lat") is not None:
+                    continue
+                try:
+                    p.update(await self.lookup_peer(int(p["id"]), timeout=60))
+                except ValueError as exc:
+                    missing.append(str(exc))
+            if missing:
+                self.errors["peers"] = "; ".join(missing)
+                self._peer_retry_at = time.time() + 600  # tick() tries again in 10 min
+            else:
+                self.errors.pop("peers", None)
+                self._peer_retry_at = 0.0
+            keep = {p["id"] for p in self.s.tempest_stations}
+            self.peer_obs = {k: v for k, v in self.peer_obs.items() if k in keep}
+            self._restart_peer_feed()
+        if refresh_models and self.s.tempest_stations:
             await self._safe(self.poll_models(), "open-meteo")
         self.publish("compare", self.compare())
 
@@ -474,8 +485,9 @@ class Service:
             r["stale"] = bool(r.get("ts")) and not fresh
             r["score"], r["reasons"] = peerlib.comfort_score(r, now_ts) if fresh else (None, [])
         scored = [r for r in rows if r["score"] is not None]
-        best = max(scored, key=lambda r: r["score"]) if len(scored) > 1 else None
-        return {"rows": rows, "best_id": best["id"] if best else None,
+        top = max((r["score"] for r in scored), default=None)
+        best_ids = [r["id"] for r in scored if r["score"] == top] if len(scored) > 1 else []
+        return {"rows": rows, "best_ids": best_ids,
                 "feed": self.peer_ws_status if not self.s.is_demo else "demo",
                 "error": self.errors.get("peers")}
 

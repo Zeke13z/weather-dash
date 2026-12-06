@@ -55,7 +55,7 @@ def clean_entry(raw: Any) -> dict:
         raise ValueError("Each Tempest station needs a station number")
     try:
         sid = int(raw.get("id"))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise ValueError("Each Tempest station needs a station number") from None
     if sid <= 0:
         raise ValueError("Station numbers are positive")
@@ -146,13 +146,14 @@ def comfort_score(r: dict, now_ts: float) -> tuple[Optional[int], list[str]]:
     if wind > 10 or gust > 20:
         hits.append((min(30, max(0, wind - 10) * 2 + max(0, gust - 20)), f"windy ({round(wind)} kt, gusts {round(gust)})"))
     if (r.get("rain_rate_inhr") or 0) > 0 or (r.get("rain_last_hr_in") or 0) > 0:
-        hits.append((25, "raining"))
+        hits.append((25, "rain in the last hour"))
     elif (r.get("rain_today_in") or 0) > 0:
         hits.append((5, "rain earlier today"))
     L = r.get("lightning") or {}
     recent = L.get("last_ts") and now_ts - L["last_ts"] < 3600
-    if recent and (L.get("last_distance_sm") or 99) <= 10:
-        hits.append((30, f"lightning {round(L['last_distance_sm'])} SM away"))
+    dist = L.get("last_distance_sm")
+    if recent and dist is not None and dist <= 10:
+        hits.append((30, f"lightning {round(dist)} SM away"))
     elif (L.get("count_1h") or 0) > 0:
         hits.append((10, "lightning nearby"))
     if (r.get("uv") or 0) >= 8:

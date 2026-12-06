@@ -32,7 +32,7 @@ function freshness(r) {
 }
 
 function card(r) {
-  const best = data.best_id != null && r.id === data.best_id;
+  const best = (data.best_ids || []).includes(r.id);
   const reasons = r.reasons?.length ? `Docked for: ${r.reasons.map(esc).join(", ")}` : isNum(r.score) ? "Nothing to complain about" : "";
   return `<div class="card cmp-card${best ? " best" : ""}">
     <div class="cmp-top">
@@ -56,11 +56,14 @@ function render() {
   if (!peers.length) {
     $("#winner").innerHTML = `<div class="card">No other stations yet. Add one on the <a href="/settings">⚙ Settings</a> page under <b>Other Tempest stations</b>. Paste a station number or a tempestwx.com/station/… link.</div>`;
   } else {
-    const best = rows.find((r) => r.id === data.best_id);
-    const tied = best ? rows.filter((r) => r.score === best.score).length > 1 : false;
-    $("#winner").innerHTML = best
-      ? `<div class="card cmp-winner"><span class="small faint">Nicest weather right now</span><div><b>${tied ? "It's a tie" : esc(best.name)}</b> <span class="muted">${tied ? `at ${best.score}` : `scores ${best.score} out of 100`}</span></div></div>`
-      : `<div class="card muted">Waiting for live readings from the other stations. They arrive about once a minute.</div>`;
+    const winners = rows.filter((r) => (data.best_ids || []).includes(r.id));
+    const names = winners.map((r) => esc(r.name)).join(" and ");
+    const waitMsg = data.feed === "demo" ? "The demo can't reach other stations. Add a Tempest token to see them."
+      : data.feed === "off" ? "Live readings for other stations need the Tempest WebSocket, which is turned off on the Settings page."
+      : "Waiting for live readings from the other stations. They arrive about once a minute.";
+    $("#winner").innerHTML = winners.length
+      ? `<div class="card cmp-winner"><span class="small faint">Nicest weather right now</span><div><b>${winners.length > 1 ? `Tie: ${names}` : names}</b> <span class="muted">scores ${winners[0].score} out of 100</span></div></div>`
+      : `<div class="card muted">${waitMsg}</div>`;
   }
   if (data.error) $("#winner").innerHTML += `<div class="card small warn-text" style="margin-top:10px">${esc(data.error)}</div>`;
   $("#cards").innerHTML = rows.map(card).join("") || `<div class="card muted">Waiting for your station…</div>`;
@@ -82,7 +85,7 @@ function render() {
 
 const HOWTO = `<b>How the score works.</b> Every station starts at 100 and loses points for things most people don't enjoy:
   feeling colder than 65° or hotter than 78° (2 points per degree), a dew point above 60° (muggy),
-  wind over 10 kt or gusts over 20 kt, rain falling now (−25) or earlier today (−5), lightning within 10 SM in the last hour (−30),
+  wind over 10 kt or gusts over 20 kt, rain in the last hour (−25) or earlier today (−5), lightning within 10 SM in the last hour (−30),
   and very high UV (−5). Readings older than 20 minutes aren't scored. The highlighted cells in the table use the same ideas:
   feels-like closest to 72°, lowest dew point (anything under 50° counts as equally nice), calmest wind, least rain and lightning.`;
 

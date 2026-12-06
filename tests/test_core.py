@@ -207,8 +207,10 @@ def test_comfort_score():
     stormy = {"feels_f": 88, "dew_f": 72, "wind_kt": 18, "gust_kt": 35, "rain_rate_inhr": 0.3,
               "lightning": {"count_1h": 4, "last_ts": now - 60, "last_distance_sm": 4}}
     score, why = comfort_score(stormy, now)
-    assert score == 0 and "raining" in why and why[0].startswith(("lightning", "windy", "hot"))
+    assert score == 0 and "rain in the last hour" in why and why[0].startswith(("lightning", "windy", "hot"))
     assert comfort_score({}, now) == (None, [])
+    overhead = {**nice, "lightning": {"count_1h": 1, "last_ts": now - 30, "last_distance_sm": 0.0}}
+    assert comfort_score(overhead, now)[0] == 70
 
 
 def test_peer_feed_and_compare():
@@ -235,4 +237,4 @@ def test_peer_feed_and_compare():
     assert abs(peer["temp_f"] - 74.8) < 0.1 and abs(peer["dew_f"] - 67.8) < 0.1
     assert abs(peer["rain_today_in"] - 0.039) < 0.001 and 29 < peer["pressure_inhg"] < 30.5
     assert 14 < peer["distance_mi"] < 17 and peer["score"] is not None
-    assert cmp["best_id"] in (1, 230220)
+    assert cmp["best_ids"] and set(cmp["best_ids"]) <= {1, 230220}
