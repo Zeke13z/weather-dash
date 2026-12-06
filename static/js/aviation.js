@@ -1,4 +1,4 @@
-import { $, $$, api, fmt, cv, unit, setUnits, cardinal, esc, connectStream, initTheme, initLive, renderAlerts } from "./common.js";
+import { $, $$, api, fmt, cv, unit, setUnits, VIEW, withStation, initStationNav, cardinal, esc, connectStream, initTheme, initLive, renderAlerts } from "./common.js";
 import { timeChart, windRose, skewT } from "./charts.js";
 
 const S = { current: null, station: null, airports: [], sounding: null, model: null, roseHours: 24, trendHours: 24, uaIdx: 0 };
@@ -50,7 +50,7 @@ function renderStation() {
 }
 
 async function renderRose() {
-  const data = await api(`/api/windrose?hours=${S.roseHours}`);
+  const data = await api(withStation(`/api/windrose?hours=${S.roseHours}`));
   if (unit.wind !== "kt") { // relabel the knot bins in the chosen unit
     data.bins = data.bins.map((b) => b.replace(/\d+/g, (n) => String(Math.round(cv.wind(+n)))));
     data.unit = unit.wind;
@@ -118,7 +118,7 @@ function renderUpperAir() {
     kv("Cloud low / mid / high", `${fmt.pct(m.cloud_low)} / ${fmt.pct(m.cloud_mid)} / ${fmt.pct(m.cloud_high)}`),
     kv("Model visibility", m.visibility_sm != null ? `${fmt.dist(Math.min(m.visibility_sm, 10))}${m.visibility_sm >= 10 ? "+" : ""} ${unit.dist}` : "--"),
   ].join("");
-  $("#ua-sub").textContent = `Model sounding over the station · valid ${new Date(prof.time).toLocaleString([], { weekday: "short", hour: "numeric" })}${sd.demo ? " (demo)" : ""}`;
+  $("#ua-sub").textContent = `Model sounding over your home station · valid ${new Date(prof.time).toLocaleString([], { weekday: "short", hour: "numeric" })}${sd.demo ? " (demo)" : ""}`;
 }
 
 // ---------- airports ----------
@@ -165,7 +165,7 @@ function renderAirports() {
 }
 
 async function renderTrends() {
-  const h = await api(`/api/history?hours=${S.trendHours}`);
+  const h = await api(withStation(`/api/history?hours=${S.trendHours}`));
   const pts = h.points, gap = h.bucket_s * 4;
   timeChart($("#ch-alt"), { gap, unit: unit.p, yFormat: (v) => v.toFixed(unit.p === "inHg" ? 2 : 0), series: [{ name: "Altimeter", color: "var(--series-3)", type: "area", values: pts.map((p) => [p.t, cv.p(p.altimeter_inhg)]) }] });
   timeChart($("#ch-da"), { gap, unit: unit.alt, yFormat: (v) => Math.round(v).toLocaleString(), series: [{ name: "Density altitude", color: "var(--series-4)", values: pts.map((p) => [p.t, cv.alt(p.density_alt_ft)]) }] });
@@ -177,7 +177,8 @@ async function renderTrends() {
 
 // ---------- station METAR ----------
 const SM = { station: "home", window: 10 };
-try { SM.window = +(localStorage.getItem("wd-smw") || 10) === 60 ? 60 : 10; SM.station = localStorage.getItem("wd-sms") || "home"; } catch { /* private mode */ }
+try { SM.window = +(localStorage.getItem("wd-smw") || 10) === 60 ? 60 : 10; } catch { /* private mode */ }
+SM.station = VIEW; // follows the station picked in the top bar
 
 let smSeq = 0, smChoices = "";
 async function renderStationMetar() {
@@ -213,14 +214,18 @@ async function renderStationMetar() {
 }
 
 async function boot() {
-  const [b, sd] = await Promise.all([api("/api/bootstrap"), api("/api/sounding")]);
+  let b;
+  try { b = await api(withStation("/api/bootstrap")); }
+  catch (e) { if (VIEW !== "home" && e.status === 404) { location.replace("/aviation"); return; } throw e; }
+  const sd = await api("/api/sounding");
   setUnits(b.units);
+  initStationNav(b.stations || []);
   Object.assign(S, { current: b.current, station: b.station, airports: b.airports, sounding: sd, model: b.forecast?.model_now });
-  $("#brand-name").textContent = b.station.name || "Weather";
+  $("#brand-name").textContent = b.status.station?.name || "Weather";
   $("#demo").hidden = !b.status.demo;
   initTheme(b.station);
   initLive(() => S.current?.ts);
-  renderAlerts(b.alerts);
+  renderAlerts(VIEW !== "home" && b.view !== "home" ? [] : b.alerts); // alerts are about your home
   renderStation(); renderAirports(); renderUpperAir();
   renderRose().catch(console.error);
   renderTrends().catch(console.error);
@@ -232,8 +237,7 @@ async function boot() {
   }));
   $("#sm-station").addEventListener("change", (e) => {
     SM.station = e.target.value;
-    try { localStorage.setItem("wd-sms", SM.station); } catch { /* ignore */ }
-    renderStationMetar();
+    location.href = withStation("/aviation", SM.station); // the whole page follows, like the top-bar picker
   });
   $("#footer").textContent = "Station data: Tempest · METAR/TAF: aviationweather.gov · Sounding & model: Open-Meteo. For situational awareness only; use official sources for flight planning.";
   $$("[data-rose]").forEach((btn) => btn.addEventListener("click", () => {
@@ -247,11 +251,16 @@ async function boot() {
     renderTrends();
   }));
   window.addEventListener("themechange", () => renderRose().catch(() => {}));
+  const peer = VIEW !== "home" && b.view !== "home";
   connectStream({
-    current: (c) => { S.current = c; renderStation(); if (SM.station === "home") renderStationMetar().catch(() => {}); },
-    compare: () => { if (SM.station !== "home") renderStationMetar().catch(() => {}); },
+    current: (c) => { if (!peer) { S.current = c; renderStation(); renderStationMetar().catch(() => {}); } },
+    station: async (e) => {
+      if (!peer || String(e.id) !== VIEW) return;
+      try { const v = await api(withStation("/api/station-view")); S.current = v.current; renderStation(); } catch { /* ignore */ }
+      renderStationMetar().catch(() => {});
+    },
     airports: (a) => { S.airports = a; renderAirports(); },
-    alerts: renderAlerts,
+    alerts: (a) => { if (!peer) renderAlerts(a); },
     places: async () => { try { S.sounding = await api("/api/sounding"); const f = await api("/api/forecast"); S.model = f.model_now; renderUpperAir(); } catch { /* ignore */ } },
   });
   setInterval(() => { renderRose().catch(() => {}); renderTrends().catch(() => {}); renderAirports(); }, 5 * 60 * 1000);

@@ -39,8 +39,7 @@
       <div class="bolt-flash"></div>
       <div class="overlay">
         <div>
-          <div class="place"><span id="place-name">Home</span><span id="obs-time" class="small" style="opacity:.75"></span>
-            <select id="station-pick" class="station-pick" hidden aria-label="Show another station"></select></div>
+          <div class="place"><span id="place-name">Home</span><span id="obs-time" class="small" style="opacity:.75"></span></div>
           <div class="big-temp" id="temp">--<sup data-unit="t">°F</sup></div>
           <div class="cond" id="cond">--</div>
           <div class="meta">
@@ -56,6 +55,24 @@
 
     <section>
       <div class="grid tiles" id="tiles"></div>
+    </section>
+
+    <section>
+      <div class="section-head">
+        <h2>Wind trace</h2><span class="sub" id="wt-sub"></span>
+        <div class="seg" role="group" aria-label="Wind trace length">
+          <button data-wtm="1">1 min</button><button data-wtm="2">2</button><button data-wtm="3">3</button><button data-wtm="4">4</button><button data-wtm="5">5 min</button>
+        </div>
+      </div>
+      <div class="card wt">
+        <div id="wt-plot" class="wt-plot"></div>
+        <div>
+          <div id="wt-stats" class="kv"></div>
+          <p class="small faint" style="margin:12px 0 0">A hodograph, like a weather balloon's wind plot, but through time instead of height.
+            Each dot is the wind vector (where the air is blowing toward), oldest faint to newest bright. The arrow is the average.
+            A tight cluster means steady wind; a long or looping trace means gusty or shifting wind.</p>
+        </div>
+      </div>
     </section>
 
     <section>

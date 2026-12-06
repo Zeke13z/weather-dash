@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import collections
 import json
 import logging
 import os
@@ -75,6 +76,8 @@ class Service:
         self.last_obs_source = ""
         self.last_obs_at = 0.0
         self.rapid: Optional[dict] = None
+        # Last ~5 minutes of 3-second wind (about 100 samples) for the Wind trace.
+        self.rapid_hist: collections.deque = collections.deque(maxlen=150)
         self.ws_status = "off"
         self.udp_active = False
         self.last_udp_at = 0.0
@@ -341,6 +344,8 @@ class Service:
             ob = msg.get("ob") or []
             if len(ob) >= 3:
                 self.rapid = {"ts": ob[0], "wind_kt": wx.ms_to_kt(ob[1]), "wind_dir": ob[2], "source": source}
+                if not self.rapid_hist or ob[0] > self.rapid_hist[-1]["ts"]:
+                    self.rapid_hist.append({"ts": ob[0], "kt": self.rapid["wind_kt"], "dir": ob[2]})
                 self.publish("wind", self.rapid)
         elif kind == "evt_strike":
             evt = msg.get("evt") or []
@@ -933,6 +938,26 @@ class Service:
         for a in self.nws_alerts:
             out.append({**{k: v for k, v in a.items() if k != "geometry"}, "kind": "nws"})
         return out
+
+    def wind_trace(self, peer: Optional[dict], minutes: int) -> dict:
+        """Wind samples for the hodograph-style Wind trace: 3-second wind for your station,
+        1-minute readings for an added station (Tempest only sends those for other people's stations)."""
+        minutes = max(1, min(5, int(minutes)))
+        now = time.time()
+        if peer is None:
+            recent = [r for r in self.rapid_hist if r["ts"] >= now - minutes * 60]
+            if recent:
+                return {"minutes": minutes, "source": "3-second", "samples": recent}
+            db = self.db
+        else:
+            db = self.peer_db(peer)
+        latest = db.latest_ts() or 0
+        rows = db.conn.execute(
+            "SELECT ts, wind_avg, wind_dir FROM obs WHERE ts > ? ORDER BY ts",
+            (latest - minutes * 60,)).fetchall() if latest else []
+        return {"minutes": minutes, "source": "1-minute",
+                "samples": [{"ts": r["ts"], "kt": wx.ms_to_kt(r["wind_avg"]), "dir": r["wind_dir"]}
+                            for r in rows if r["wind_avg"] is not None]}
 
     def station_view(self, p: dict) -> dict:
         """What the home page needs to show an added station the same way as yours."""

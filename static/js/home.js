@@ -1,13 +1,12 @@
-import { $, $$, api, fmt, cv, unit, setUnits, cardinal, dayName, esc, connectStream, initTheme, initLive, renderAlerts, sunPosition, moonPosition, moonPhaseName, now } from "./common.js";
+import { $, $$, api, fmt, cv, unit, setUnits, VIEW, withStation, initStationNav, cardinal, dayName, esc, connectStream, initTheme, initLive, renderAlerts, sunPosition, moonPosition, moonPhaseName, now } from "./common.js";
 import { icon } from "./icons.js";
 import { timeChart } from "./charts.js";
 import { WeatherMap } from "./map.js";
 
 const S = { current: null, rapid: null, forecast: null, places: [], airports: [], station: null, records: null, days: 7, hours: 24 };
 // Which station this page shows: "home" or an added station's number (?station=230220).
-const VIEW = new URLSearchParams(location.search).get("station") || "home";
 const PEER = VIEW !== "home";
-const q = (path) => (PEER ? `${path}${path.includes("?") ? "&" : "?"}station=${encodeURIComponent(VIEW)}` : path);
+const q = (path) => withStation(path);
 let scene = null;
 let wmap = null;
 
@@ -117,6 +116,82 @@ function updateWindLive(r) {
   if (kt) kt.textContent = fmt.kt(r.wind_kt);
   const from = $("#wind-from");
   if (from) from.textContent = `${cardinal(r.wind_dir)} ${fmt.dir(r.wind_dir)}`;
+}
+
+// ---------- wind trace (time hodograph) ----------
+const WT = { minutes: 3, samples: [], source: "" };
+try { const m = +localStorage.getItem("wd-wtm"); if (m >= 1 && m <= 5) WT.minutes = m; } catch { /* private mode */ }
+
+async function loadWindTrace() {
+  try {
+    const d = await api(q(`/api/wind-trace?minutes=${WT.minutes}`));
+    WT.samples = d.samples || []; WT.source = d.source;
+  } catch { WT.samples = []; }
+  renderWindTrace();
+}
+
+function addWindSample(r) {
+  if (PEER || WT.source !== "3-second" && WT.samples.length) return;
+  WT.source = "3-second";
+  WT.samples.push({ ts: r.ts, kt: r.wind_kt, dir: r.wind_dir });
+  const cut = r.ts - WT.minutes * 60;
+  WT.samples = WT.samples.filter((s) => s.ts >= cut);
+  renderWindTrace();
+}
+
+function renderWindTrace() {
+  $$("[data-wtm]").forEach((b) => b.setAttribute("aria-pressed", String(+b.dataset.wtm === WT.minutes)));
+  const pts = WT.samples.filter((s) => Number.isFinite(s.kt) && Number.isFinite(s.dir));
+  // u/v toward which the wind blows (meteorological "from" + 180°), in the chosen speed unit.
+  const vec = pts.map((s) => { const sp = cv.wind(s.kt), a = (s.dir + 180) * Math.PI / 180; return { u: sp * Math.sin(a), v: sp * Math.cos(a), sp, s }; });
+  const maxSp = Math.max(1, ...vec.map((p) => p.sp));
+  const step = [1, 2, 5, 10, 20, 50].find((x) => maxSp / x <= 4) || 50;
+  const R = Math.ceil(maxSp / step) * step;
+  const S = 320, c = S / 2, k = (c - 22) / R;
+  const X = (u) => c + u * k, Y = (v) => c - v * k;
+  let svg = "";
+  for (let r = step; r <= R; r += step) {
+    svg += `<circle cx="${c}" cy="${c}" r="${r * k}" fill="none" stroke="var(--border)"/>` +
+      `<text x="${c + 3}" y="${c - r * k - 3}" font-size="10" fill="var(--text-tertiary)">${r}</text>`;
+  }
+  svg += `<line x1="${c}" y1="12" x2="${c}" y2="${S - 12}" stroke="var(--border)"/><line x1="12" y1="${c}" x2="${S - 12}" y2="${c}" stroke="var(--border)"/>`;
+  [["N", c, 10], ["S", c, S - 2], ["E", S - 6, c + 4], ["W", 6, c + 4]].forEach(([t, x, y]) => {
+    svg += `<text x="${x}" y="${y}" text-anchor="middle" font-size="11" font-weight="700" fill="var(--text-secondary)">${t}</text>`;
+  });
+  const n = vec.length;
+  for (let i = 1; i < n; i++) {
+    const a = vec[i - 1], b = vec[i], op = 0.15 + 0.85 * (i / (n - 1));
+    svg += `<line x1="${X(a.u)}" y1="${Y(a.v)}" x2="${X(b.u)}" y2="${Y(b.v)}" stroke="var(--series-1)" stroke-width="1.6" stroke-opacity="${op.toFixed(2)}"/>`;
+  }
+  vec.forEach((p, i) => {
+    const last = i === n - 1, op = n > 1 ? 0.2 + 0.8 * (i / (n - 1)) : 1;
+    svg += `<circle cx="${X(p.u)}" cy="${Y(p.v)}" r="${last ? 5 : 2.4}" fill="${last ? "var(--series-2)" : "var(--series-1)"}" fill-opacity="${op.toFixed(2)}"><title>${fmt.time(p.s.ts, { hour: "numeric", minute: "2-digit", second: "2-digit" })} · from ${fmt.dir(p.s.dir)} at ${fmt.kt(p.s.kt)} ${unit.wind}</title></circle>`;
+  });
+  let stats = "";
+  if (n) {
+    const mu = vec.reduce((t, p) => t + p.u, 0) / n, mv = vec.reduce((t, p) => t + p.v, 0) / n;
+    const head = (a) => `<path d="M0 0 L-9 -4 L-9 4 Z" transform="translate(${X(mu)} ${Y(mv)}) rotate(${a})" fill="var(--text-primary)"/>`;
+    const ang = Math.atan2(-mv, mu) * 180 / Math.PI;
+    svg += `<line x1="${c}" y1="${c}" x2="${X(mu)}" y2="${Y(mv)}" stroke="var(--text-primary)" stroke-width="2.2"/>${head(ang)}`;
+    const meanFrom = ((Math.atan2(mu, mv) * 180 / Math.PI) + 180 + 360) % 360;
+    const meanSp = Math.hypot(mu, mv);
+    const avgSp = vec.reduce((t, p) => t + p.sp, 0) / n;
+    // Direction spread around the mean (circular), only from samples with real wind.
+    const offs = pts.filter((s) => s.kt >= 1).map((s) => ((s.dir - meanFrom + 540) % 360) - 180);
+    const lo = offs.length ? Math.min(...offs) : 0, hi = offs.length ? Math.max(...offs) : 0;
+    const steadiness = avgSp > 0 ? meanSp / avgSp : 0; // 1 = every sample the same direction
+    const spd = vec.map((p) => p.sp);
+    const kvRow = (l, v) => `<div><span>${l}</span><b>${v}</b></div>`;
+    stats = kvRow("Average (vector)", `${cardinal(meanFrom)} ${fmt.dir(meanFrom)} · ${fmt.n(meanSp, unit.wind === "m/s" ? 1 : 0)} ${unit.wind}`) +
+      kvRow("Speed range", `${fmt.n(Math.min(...spd), 0)}–${fmt.n(Math.max(...spd), 0)} ${unit.wind}`) +
+      kvRow("Direction range", offs.length ? `${fmt.dir(meanFrom + lo)} – ${fmt.dir(meanFrom + hi)} (${Math.round(hi - lo)}°)` : "Calm") +
+      kvRow("Steadiness", `${Math.round(steadiness * 100)}%`) +
+      kvRow("Samples", `${n} · ${WT.source === "3-second" ? "every 3 s" : "every minute"}`);
+  }
+  $("#wt-plot").innerHTML = `<svg viewBox="0 0 ${S} ${S}" role="img" aria-label="Wind trace hodograph">${svg}${n ? "" : `<text x="${c}" y="${c + 30}" text-anchor="middle" font-size="12" fill="var(--text-tertiary)">Waiting for wind readings…</text>`}</svg>`;
+  $("#wt-stats").innerHTML = stats;
+  $("#wt-sub").textContent = `Last ${WT.minutes} min · rings in ${unit.wind}` +
+    (WT.source === "1-minute" ? (PEER ? " · added stations send 1-minute readings, so the trace is coarser" : " · 1-minute readings (3-second wind not arriving)") : "");
 }
 
 // ---------- outlook ----------
@@ -239,16 +314,6 @@ function renderRecords() {
   $("#onthisday").innerHTML = otd.map((d) => `<div>${d.date.slice(0, 4)}: high ${fmt.t(d.high_f)}, low ${fmt.t(d.low_f)}, rain ${fmt.rain(d.rain_in)} ${unit.rain}, peak gust ${fmt.kt(d.gust_kt)} ${unit.wind}</div>`).join("");
 }
 
-function renderStationPicker(list) {
-  const sel = $("#station-pick");
-  if (!sel) return;
-  sel.hidden = list.length < 2;
-  $("#place-name").hidden = !sel.hidden; // the picker shows the name itself
-  sel.innerHTML = list.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}${s.id === "home" ? " (yours)" : ""}</option>`).join("");
-  sel.value = VIEW;
-  sel.onchange = () => { location.search = sel.value === "home" ? "" : `?station=${encodeURIComponent(sel.value)}`; };
-}
-
 function renderFooter(status) {
   const st = status || {};
   const src = st.demo ? "Demo (simulated station)"
@@ -311,12 +376,18 @@ async function boot() {
   setUnits(b.units);
   Object.assign(S, { current: b.current, rapid: b.rapid, forecast: b.forecast, places: b.places, airports: b.airports, station: b.station, records: b.records, peer: b.peer });
   $("#brand-name").textContent = b.status.station?.name || "Weather";
-  renderStationPicker(b.stations || []);
+  initStationNav(b.stations || []);
   initTheme(b.station);
   initLive(() => S.current?.ts);
   renderAlerts(PEER ? [] : b.alerts);
   renderHero(); renderTiles(); renderDays(); renderHourly(); renderCities(); renderRecords(); renderFooter(b.status);
   renderHistory().catch(console.error);
+  loadWindTrace();
+  $$("[data-wtm]").forEach((btn) => btn.addEventListener("click", () => {
+    WT.minutes = +btn.dataset.wtm;
+    try { localStorage.setItem("wd-wtm", String(WT.minutes)); } catch { /* ignore */ }
+    loadWindTrace();
+  }));
   initScene();
   wmap = new WeatherMap($("#map"), b.station, b.status.map_base, VIEW);
   wmap.drawPlaces(b.places, b.airports);
@@ -354,12 +425,12 @@ async function boot() {
   };
   connectStream(PEER ? {
     ...common,
-    station: (e) => { if (String(e.id) === VIEW) refreshPeer(); },
+    station: (e) => { if (String(e.id) === VIEW) { refreshPeer(); loadWindTrace(); } },
     current: () => {}, alerts: () => {}, // home's minute-by-minute events keep the stream watchdog happy
   } : {
     ...common,
-    current: (c) => { S.current = c; renderHero(); renderTiles(); pushScene(); },
-    wind: (r) => { S.rapid = r; updateWindLive(r); scene?.setWind(r.wind_kt / 1.943844, r.wind_dir); },
+    wind: (r) => { S.rapid = r; updateWindLive(r); scene?.setWind(r.wind_kt / 1.943844, r.wind_dir); addWindSample(r); },
+    current: (c) => { S.current = c; renderHero(); renderTiles(); pushScene(); if (WT.source !== "3-second") loadWindTrace(); },
     strike: (s) => { scene?.strike(s.distance_sm); wmap?.pulseStrike(s.distance_sm); },
     forecast: (f) => { S.forecast = f; renderDays(); renderHourly(); renderHero(); },
     alerts: (a) => { renderAlerts(a); wmap?.drawAlerts(a); },
