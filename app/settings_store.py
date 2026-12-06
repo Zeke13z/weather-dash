@@ -17,7 +17,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .config import Place, Settings
+from .config import UNIT_CHOICES, Place, Settings
 from .peers import MAX_PEERS, clean_entry
 
 # key, label, group, type, extra
@@ -29,7 +29,24 @@ FIELDS: list[dict[str, Any]] = [
     {"key": "cities", "label": "Other places", "group": "Places", "type": "cities", "live": True,
      "help": "Cities shown on the home page."},
     {"key": "tempest_stations", "label": "Other Tempest stations", "group": "Places", "type": "stations", "live": True,
-     "help": "Public Tempest stations to compare with yours. Paste a station number or a tempestwx.com/station/… link."},
+     "help": "Public Tempest stations to compare with yours and view on the home page. Paste a station number or a tempestwx.com/station/… link. Click a name to rename it."},
+    {"key": "units_temp", "label": "Temperature", "group": "Units", "type": "choice", "live": True,
+     "choices": [["F", "°F"], ["C", "°C"]], "help": "Every station is shown in these units, whatever it reports in."},
+    {"key": "units_wind", "label": "Wind speed", "group": "Units", "type": "choice", "live": True,
+     "choices": [["kt", "knots"], ["mph", "mph"], ["km/h", "km/h"], ["m/s", "m/s"]]},
+    {"key": "units_pressure", "label": "Pressure", "group": "Units", "type": "choice", "live": True,
+     "choices": [["inHg", "inHg"], ["hPa", "hPa (same as mb)"], ["mmHg", "mmHg"]]},
+    {"key": "units_rain", "label": "Rain", "group": "Units", "type": "choice", "live": True,
+     "choices": [["in", "inches"], ["mm", "millimeters"]]},
+    {"key": "units_distance", "label": "Distance (lightning, visibility)", "group": "Units", "type": "choice", "live": True,
+     "choices": [["SM", "statute miles (SM)"], ["mi", "miles"], ["km", "kilometers"], ["NM", "nautical miles"]]},
+    {"key": "units_altitude", "label": "Heights (cloud base, density altitude)", "group": "Units", "type": "choice", "live": True,
+     "choices": [["ft", "feet"], ["m", "meters"]]},
+    {"key": "map_base", "label": "Map background", "group": "Map", "type": "choice", "live": True,
+     "choices": [["auto", "Auto: CARTO light/dark (follows the theme)"], ["osm", "OpenStreetMap"],
+                 ["satellite", "Satellite (Esri World Imagery)"], ["topo", "Topographic (OpenTopoMap)"],
+                 ["esri-gray", "Esri light gray"], ["esri-dark", "Esri dark gray"]],
+     "help": "None of these need an API key. Radar, lightning and alerts are drawn on top of whichever you pick."},
     {"key": "airports", "label": "Airports", "group": "Aviation", "type": "airports", "live": True,
      "help": "ICAO codes for the aviation page, e.g. KDAL."},
     {"key": "metar_ident", "label": "Station METAR identifier", "group": "Aviation", "type": "ident", "live": True,
@@ -37,15 +54,15 @@ FIELDS: list[dict[str, Any]] = [
     {"key": "mag_declination", "label": "Magnetic declination (°E)", "group": "Aviation", "type": "float",
      "min": -30, "max": 30, "step": 0.1, "live": True,
      "help": "Converts magnetic runway headings to true for crosswinds. About 2.7°E around Dallas."},
-    {"key": "alert_lightning_sm", "label": "Lightning alert distance (SM)", "group": "Alerts", "type": "float",
+    {"key": "alert_lightning_sm", "unit": "dist", "label": "Lightning alert distance (SM)", "group": "Alerts", "type": "float",
      "min": 1, "max": 25, "step": 1, "live": True, "help": "Alert when a strike is this close. Tempest detects to ~25 mi."},
     {"key": "alert_lightning_minutes", "label": "Lightning alert window (min)", "group": "Alerts", "type": "int",
      "min": 5, "max": 120, "live": True, "help": "How long the alert stays up after the last close strike."},
-    {"key": "alert_freeze_f", "label": "Freeze alert (°F)", "group": "Alerts", "type": "float",
+    {"key": "alert_freeze_f", "unit": "t", "label": "Freeze alert (°F)", "group": "Alerts", "type": "float",
      "min": 0, "max": 40, "step": 1, "live": True, "help": "Alert at or below this temperature, now or in the 2-day forecast."},
-    {"key": "alert_gust_kt", "label": "Gust alert (kt)", "group": "Alerts", "type": "float",
+    {"key": "alert_gust_kt", "unit": "wind", "label": "Gust alert (kt)", "group": "Alerts", "type": "float",
      "min": 10, "max": 80, "step": 1, "live": True, "help": "Alert when gusts in the last 15 minutes reach this."},
-    {"key": "alert_sustained_kt", "label": "Sustained wind alert (kt)", "group": "Alerts", "type": "float",
+    {"key": "alert_sustained_kt", "unit": "wind", "label": "Sustained wind alert (kt)", "group": "Alerts", "type": "float",
      "min": 5, "max": 60, "step": 1, "live": True, "help": "Alert when the average wind reaches this."},
     {"key": "forecast_poll_seconds", "label": "Forecast refresh (s)", "group": "Refresh rates", "type": "int",
      "min": 60, "max": 3600, "live": True, "help": "Tempest forecast. Uses 1 REST call each time."},
@@ -111,6 +128,11 @@ def validate(key: str, raw: Any) -> Any:
         if len(v) > 60:
             raise ValueError(f"{f['label']}: 60 characters max")
         return v or "Home"
+    if t == "choice":
+        allowed = [c[0] for c in f["choices"]]
+        if raw not in allowed:
+            raise ValueError(f"{f['label']}: pick one of {', '.join(allowed)}")
+        return raw
     if t == "ident":
         v = str(raw or "").strip().upper()
         if not re.fullmatch(r"[A-Z0-9]{4}", v):

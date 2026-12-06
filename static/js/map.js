@@ -3,24 +3,42 @@
 //   Lightning  – Tempest strikes as range rings (the sensor reports distance, not bearing)
 //   Alerts     – NWS warning polygons
 //   Places     – home, cities, airports (coloured by flight category)
-import { api, esc, fmt } from "./common.js";
+import { api, esc, fmt, unit } from "./common.js";
 
 const L = window.L;
-const TILE = {
-  dark: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
-  light: "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png",
+// Background maps. None of these need an API key. "auto" follows the light/dark theme.
+const OSM = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
+const ESRI = 'Tiles &copy; <a href="https://www.esri.com/">Esri</a>';
+const RADAR = ' · Radar <a href="https://www.rainviewer.com/">RainViewer</a>';
+const BASES = {
+  auto: { name: "Auto (CARTO light/dark)", url: (theme) => `https://{s}.basemaps.cartocdn.com/${theme === "light" ? "light_all" : "dark_all"}/{z}/{x}/{y}{r}.png`,
+    opts: { subdomains: "abcd", maxZoom: 19, attribution: `${OSM} &copy; <a href="https://carto.com/attributions">CARTO</a>` } },
+  osm: { name: "OpenStreetMap", url: () => "https://tile.openstreetmap.org/{z}/{x}/{y}.png", opts: { maxZoom: 19, attribution: OSM } },
+  satellite: { name: "Satellite", url: () => "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+    opts: { maxZoom: 19, attribution: `${ESRI} — Esri, Maxar, Earthstar Geographics` } },
+  topo: { name: "Topographic", url: () => "https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png",
+    opts: { subdomains: "abc", maxZoom: 17, attribution: `${OSM}, SRTM · Style &copy; <a href="https://opentopomap.org">OpenTopoMap</a>` } },
+  "esri-gray": { name: "Light gray", url: () => "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+    opts: { maxZoom: 16, attribution: `${ESRI} — Esri, HERE, Garmin` } },
+  "esri-dark": { name: "Dark gray", url: () => "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+    opts: { maxZoom: 16, attribution: `${ESRI} — Esri, HERE, Garmin` } },
 };
 
 export class WeatherMap {
-  constructor(el, station) {
+  constructor(el, station, baseKey = "auto") {
     this.station = station;
     this.map = L.map(el, { zoomControl: true, attributionControl: true, worldCopyJump: true })
       .setView([station.lat, station.lon], 8);
-    this.base = L.tileLayer(TILE[document.documentElement.dataset.theme] || TILE.dark, {
-      subdomains: "abcd", maxZoom: 18,
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OSM</a> &copy; <a href="https://carto.com/">CARTO</a> · Radar <a href="https://www.rainviewer.com/">RainViewer</a>',
-    }).addTo(this.map);
-    window.addEventListener("themechange", (e) => this.base.setUrl(TILE[e.detail]));
+    const theme = () => document.documentElement.dataset.theme;
+    const layers = {};
+    for (const [k, b] of Object.entries(BASES)) {
+      layers[b.name] = L.tileLayer(b.url(theme()), { ...b.opts, attribution: b.opts.attribution + RADAR });
+      if (k === "auto") this.autoLayer = layers[b.name];
+    }
+    this.base = layers[(BASES[baseKey] || BASES.auto).name].addTo(this.map);
+    // A small switcher in the map corner; the Settings page picks the default.
+    L.control.layers(layers, null, { position: "topright", collapsed: true }).addTo(this.map);
+    window.addEventListener("themechange", (e) => this.autoLayer.setUrl(BASES.auto.url(e.detail)));
     this.lightning = L.layerGroup().addTo(this.map);
     this.alerts = L.layerGroup().addTo(this.map);
     this.places = L.layerGroup().addTo(this.map);
@@ -112,7 +130,7 @@ export class WeatherMap {
       L.circle([this.station.lat, this.station.lon], {
         radius: meters, color: colors[b.ageK], weight: b.ageK === 0 ? 3 : 2, opacity: b.ageK === 2 ? 0.5 : 0.9,
         fill: false, dashArray: b.ageK === 2 ? "4 6" : null,
-      }).bindTooltip(`${b.n} strike${b.n > 1 ? "s" : ""} ~${fmt.n(b.d, 0)} SM · last ${fmt.ago(b.last)}`).addTo(this.lightning);
+      }).bindTooltip(`${b.n} strike${b.n > 1 ? "s" : ""} ~${fmt.dist(b.d)} ${unit.dist} · last ${fmt.ago(b.last)}`).addTo(this.lightning);
     });
   }
 

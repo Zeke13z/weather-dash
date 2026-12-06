@@ -189,7 +189,7 @@ export function windRose(container, data, colors) {
     });
     grp.addEventListener("pointermove", (ev) => {
       const rect = container.getBoundingClientRect();
-      tip.innerHTML = `<div class="tt-time">From ${names[si]}</div>` + row.map((p, bi) => p > 0 ? `<div class="tt-row"><span><i style="background:${colors[bi]}"></i>${data.bins[bi]} kt</span><b>${p.toFixed(1)}%</b></div>` : "").join("") +
+      tip.innerHTML = `<div class="tt-time">From ${names[si]}</div>` + row.map((p, bi) => p > 0 ? `<div class="tt-row"><span><i style="background:${colors[bi]}"></i>${data.bins[bi]} ${data.unit || "kt"}</span><b>${p.toFixed(1)}%</b></div>` : "").join("") +
         `<div class="tt-row"><span>Total</span><b>${totals[si].toFixed(1)}%</b></div>`;
       tip.style.opacity = 1;
       tip.style.left = `${Math.min(rect.width - 150, ev.clientX - rect.left + 12)}px`;

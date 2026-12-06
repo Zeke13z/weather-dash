@@ -174,17 +174,49 @@ async def status():
     return svc.status()
 
 
+class _Pick:
+    """Which station a request is about: yours ("home") or an added one."""
+    def __init__(self, station: str):
+        self.peer = None
+        if station not in ("", "home", str(svc.station.station_id)):
+            self.peer = svc.peer(station)
+            if not self.peer:
+                raise HTTPException(status_code=404, detail="That station isn't in your list")
+        self.db = svc.peer_db(self.peer) if self.peer else svc.db
+        self.elev_m = (self.peer.get("elev_m") or 0) if self.peer else svc.station.elev_m
+        self.tz = svc._tz_named(self.peer.get("timezone")) if self.peer else svc._tz()
+        self.key = str(self.peer["id"]) if self.peer else "home"
+
+
+STATION_Q = Query("home", max_length=20)
+
+
 @app.get("/api/bootstrap")
-async def bootstrap():
-    """Everything a page needs on first load, in one request."""
-    return {
+async def bootstrap(station: str = STATION_Q):
+    """Everything a page needs on first load, in one request. ?station=<number> shows an added station."""
+    pick = _Pick(station)
+    out = {
         "status": svc.status(), "station": svc.station.as_dict(), "current": svc.current(),
         "rapid": svc.rapid, "forecast": svc.forecast(), "alerts": svc.alerts(),
-        "places": svc.places, "airports": svc.airports, "records": records_view(),
-        "units": {"temp": "°F", "wind": "kt", "pressure": "inHg", "rain": "in", "distance": "SM", "altitude": "ft"},
+        "places": svc.places, "airports": svc.airports, "records": records_view(pick),
+        "units": settings.units(), "stations": svc.stations_list(), "view": "home",
         "thresholds": {"lightning_sm": settings.alert_lightning_sm, "gust_kt": settings.alert_gust_kt,
                        "freeze_f": settings.alert_freeze_f},
     }
+    if pick.peer:
+        v = svc.station_view(pick.peer)
+        out.update({"view": pick.key, "station": v["station"], "current": v["current"], "rapid": None,
+                    "forecast": v["forecast"], "peer": {k: v[k] for k in ("history_since", "history_rows", "feed")}})
+    return out
+
+
+@app.get("/api/station-view")
+async def station_view(station: str = STATION_Q):
+    """The live parts of the home page for one added station (refreshed when its readings arrive)."""
+    pick = _Pick(station)
+    if not pick.peer:
+        return {"current": svc.current(), "forecast": svc.forecast()}
+    return svc.station_view(pick.peer)
 
 
 @app.get("/api/current")
@@ -217,32 +249,34 @@ async def alerts():
     return svc.alerts()
 
 
-def _series_point(r: dict) -> dict:
+def _series_point(r: dict, elev_m: float) -> dict:
     return {
         "t": r["t"], "temp_f": wx.c_to_f(r["temp_c"]), "dew_f": wx.c_to_f(r["dew_c"]), "rh": r["rh"],
         "slp_inhg": wx.mb_to_inhg(r["slp_mb"]), "station_inhg": wx.mb_to_inhg(r["station_mb"]),
         "wind_kt": wx.ms_to_kt(r["wind_avg"]), "gust_kt": wx.ms_to_kt(r["wind_gust"]),
         "rain_in": wx.mm_to_in(r["rain_mm"]), "solar": r["solar"], "uv": r["uv"], "strikes": r["strikes"],
         "density_alt_ft": wx.density_altitude_ft(r["station_mb"], r["temp_c"], r["dew_c"]),
-        "altimeter_inhg": wx.mb_to_inhg(wx.altimeter_setting_mb(r["station_mb"], svc.station.elev_m)),
+        "altimeter_inhg": wx.mb_to_inhg(wx.altimeter_setting_mb(r["station_mb"], elev_m)),
         "spread_f": None if r["temp_c"] is None or r["dew_c"] is None else (r["temp_c"] - r["dew_c"]) * 9 / 5,
     }
 
 
 @app.get("/api/history")
-async def history(hours: float = Query(24, gt=0, le=24 * 400)):
+async def history(hours: float = Query(24, gt=0, le=24 * 400), station: str = STATION_Q):
+    pick = _Pick(station)
     end = int(time.time())
     start = end - int(hours * 3600)
     # Aim for ~300-600 points regardless of range.
     bucket = max(60, int(hours * 3600 / 400) // 60 * 60)
-    rows = svc.db.series(start, end, bucket)
-    return {"bucket_s": bucket, "points": [_series_point(r) for r in rows]}
+    rows = pick.db.series(start, end, bucket)
+    return {"bucket_s": bucket, "points": [_series_point(r, pick.elev_m) for r in rows]}
 
 
 @app.get("/api/daily")
-async def daily(days: int = Query(30, gt=0, le=3660)):
-    start = (datetime.now(svc._tz()) - timedelta(days=days)).strftime("%Y-%m-%d")
-    return [_daily_view(d) for d in svc.db.daily(start_date=start)]
+async def daily(days: int = Query(30, gt=0, le=3660), station: str = STATION_Q):
+    pick = _Pick(station)
+    start = (datetime.now(pick.tz) - timedelta(days=days)).strftime("%Y-%m-%d")
+    return [_daily_view(d) for d in pick.db.daily(start_date=start)]
 
 
 def _daily_view(d: dict) -> dict:
@@ -255,12 +289,13 @@ def _daily_view(d: dict) -> dict:
     }
 
 
-def records_view() -> dict:
-    return svc.records(_records_view)
+def records_view(pick: "_Pick | None" = None) -> dict:
+    pick = pick or _Pick("home")
+    return svc.records(lambda: _records_view(pick), pick.key)
 
 
-def _records_view() -> dict:
-    r = svc.db.records()
+def _records_view(pick: "_Pick") -> dict:
+    r = pick.db.records()
     if not r.get("days"):
         return r
 
@@ -268,8 +303,8 @@ def _records_view() -> dict:
         v = r.get(key)
         return None if not v else {"value": fn(v["value"]), "date": v["date"]}
 
-    month_day = datetime.now(svc._tz()).strftime("%m-%d")
-    this_day = [_daily_view(d) for d in svc.db.on_this_day(month_day)]
+    month_day = datetime.now(pick.tz).strftime("%m-%d")
+    this_day = [_daily_view(d) for d in pick.db.on_this_day(month_day)]
     return {
         "days": r["days"], "since": r["since"],
         "high_f": conv("high", wx.c_to_f), "low_f": conv("low", wx.c_to_f),
@@ -285,8 +320,8 @@ def _records_view() -> dict:
 
 
 @app.get("/api/records")
-async def records():
-    return records_view()
+async def records(station: str = STATION_Q):
+    return records_view(_Pick(station))
 
 
 @app.get("/api/windrose")

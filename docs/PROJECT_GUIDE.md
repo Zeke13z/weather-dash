@@ -17,6 +17,7 @@ This is the master lookup file for anyone, human or AI, who works on this projec
 | Understand the weather math | [4. Weather math](#4-weather-math) |
 | Change how the pages look | [5. Pages and design](#5-pages-and-design) |
 | Compare with other people's Tempest stations | [5.3 Compare page](#53-compare-page) |
+| Show an added station on the home page, or change units / map background | [5.5 Station switcher, units and map](#55-station-switcher-units-and-map) |
 | Understand the Station METAR on the Aviation page | [5.4 Station METAR](#54-station-metar-aviation-page) |
 | Change a setting (cities, airports, alerts) | [6. Settings](#6-settings): use the ⚙ Settings page |
 | Run or deploy it | [7. Running and deploying](#7-running-and-deploying) |
@@ -115,12 +116,13 @@ API endpoints (all in `main.py`; all return JSON):
 
 | Endpoint | Returns |
 |---|---|
-| `/api/bootstrap` | Everything a page needs on first load |
+| `/api/bootstrap?station=home` | Everything a page needs on first load. `station` can be an added station's number to show it on the home page. Also returns `units` and the `stations` list. |
+| `/api/station-view?station=N` | The live parts of the home page for an added station (fetched when its readings arrive) |
 | `/api/current` | Latest observation plus derived numbers |
 | `/api/forecast` | 10-day and 48-hour forecast, plus the plain-English summary |
-| `/api/history?hours=N` | Chart points, auto-averaged to about 400 points |
+| `/api/history?hours=N` | Chart points, auto-averaged to about 400 points. All three of these take `&station=N` too. |
 | `/api/daily?days=N` | Daily highs, lows, rain and gusts |
-| `/api/records` | All-time records and "on this day" (cached 10 minutes) |
+| `/api/records` | All-time records and "on this day" (cached 10 minutes per station) |
 | `/api/windrose?hours=N` | Wind rose percentages |
 | `/api/strikes?hours=N` | Recent lightning strikes |
 | `/api/airports`, `/api/places`, `/api/sounding`, `/api/alerts`, `/api/status` | What the names say |
@@ -132,7 +134,7 @@ API endpoints (all in `main.py`; all return JSON):
 | `/api/update/apply` | `POST`: restart so the launcher installs the newest version (needs the settings password if one is set) |
 | `/api/compare` | Your station and each added station, with comfort scores |
 | `/api/station-metar?station=home&window=10` | A METAR-style report built from a station's own readings. `station` is `home` or an added station's number; `window` is 10 or 60 minutes. |
-| `/api/stream` | The live push stream. Event names: `current`, `wind`, `strike`, `precip_start`, `forecast`, `alerts`, `places`, `airports`, `compare` |
+| `/api/stream` | The live push stream. Event names: `current`, `wind`, `strike`, `precip_start`, `forecast`, `alerts`, `places`, `airports`, `compare`, `station` (an added station got a new reading), `display` (units or map changed: open pages reload) |
 | `/healthz` | Docker health check |
 
 ### 2.3 Frontend files (`static/`)
@@ -234,6 +236,24 @@ The camera faces south. Add `?at=17:15` to the page address to preview the sky a
 `/compare` puts your station next to the public Tempest stations added on the Settings page ("Other Tempest stations", up to 8; paste a number like `230220` or a `tempestwx.com/station/230220/` link). It shows a card per station with temperature, conditions and a **comfort score**, a "Nicest weather right now" banner, and a side-by-side table where the best value in each row is highlighted.
 
 The score (in `peers.py`, `comfort_score`) starts at 100 and takes off points for: feels-like below 65° or above 78° (2 per degree, up to 50), dew point above 60° (up to 25), wind over 10 kt or gusts over 20 kt (up to 30), rain in the last hour (25) or earlier today (5), lightning within 10 SM in the last hour (30) or any in the last hour (10), and UV of 8 or more (5). Readings older than 20 minutes aren't scored. The page explains this in plain words at the bottom, so keep both in sync.
+
+### 5.5 Station switcher, units and map
+
+**Station switcher.** When you've added other Tempest stations, the home page shows a dropdown next to the station name. Picking one opens `/?station=<number>`, which shows that station the same way as yours: the 3D sky, tiles, outlook, history charts and records. Differences:
+- Its readings come live from Tempest about once a minute (no 3-second wind), and its forecast is Open-Meteo's at its location.
+- Its history starts the day you added it, because Tempest won't share another person's past readings with our token. Each added station keeps its own file at `<data folder>/peers/<number>.db`. Removing a station keeps the file, so adding it back keeps its history.
+- Alerts (lightning, freeze, wind, NWS) are about your home, so they're hidden on another station's view.
+- The Compare page cards have an "Open dashboard" link to each station.
+
+**Names.** On the Settings page, each added station's name is a text box. Type a new name and save.
+
+**Units.** The ⚙ Settings page has a **Units** group: temperature (°F/°C), wind (kt, mph, km/h, m/s), pressure (inHg, hPa, mmHg), rain (in, mm), distance (SM, mi, km, NM) and heights (ft, m). Tempest always reports in metric, whatever its owner picked in their app, so every station is shown the same way.
+- How: the server keeps sending US aviation units (`temp_f`, `wind_kt`, `…_inhg`). The browser converts them with `cv`, `fmt` and `unit` in `static/js/common.js`. Use those for any new number, never a hard-coded "kt" or "°F". Static labels use `<span data-unit="t">`.
+- Text the server writes (alerts, the plain-English summary, Compare reasons) uses `wx.show_temp/show_wind/show_dist`.
+- Alert thresholds stay stored in US units; the Settings page shows and accepts them in the chosen units.
+- Raw METAR/TAF text stays as published.
+
+**Map background.** "Map background" on the Settings page picks the default base map, and a switcher in the map's corner changes it on the spot. All are free and need no API key: CARTO light/dark (Auto), OpenStreetMap, Esri satellite, OpenTopoMap, and Esri light/dark gray. Google Maps isn't offered because its tiles need a paid API key. Radar, lightning rings, alerts and places draw on top of any of them.
 
 ### 5.4 Station METAR (Aviation page)
 
@@ -359,7 +379,7 @@ Open ⚙ Settings, go to "Alerts", change the number, and save.
 - **The GHCR image is private by default.** Make the package public or run `docker login ghcr.io` on Unraid before using the template.
 - **No login on the website.** It's meant for the home network only. The Settings page can be password-protected with `SETTINGS_PASSWORD`, but the rest is open. Don't expose it to the internet without a login in front of it (for example, Tailscale or a reverse proxy with authentication).
 - **Self-update trusts GitHub `main`.** Whatever is merged to `main` runs on the server at the next restart. Only merge reviewed code. The update button is protected by `SETTINGS_PASSWORD` when one is set; checking is open. A planned restart (the buttons, the Unraid Docker page, `docker restart`) marks the running version good; only a start that never shut down cleanly counts as a crash.
-- **Compare stations have no history.** Only live readings are kept (in memory). Their forecast is Open-Meteo's, not Tempest's, because Tempest only shares forecasts with a station's owner. Pressure is shown as altimeter setting so stations at different heights compare fairly.
+- **Added stations' history starts when they're added.** Their readings are saved from then on (in `peers/<number>.db`), but Tempest won't share their past. Their forecast is Open-Meteo's, not Tempest's, because Tempest only shares forecasts with a station's owner. Pressure is shown as altimeter setting so stations at different heights compare fairly.
 - **Time zones.** Pages use the browser's time zone, which is fine at home. Viewing from another time zone shifts the labels.
 
 ---
@@ -388,6 +408,12 @@ Ideas that fit this project. Agents: add new ones here, and suggest them to Zeke
 ## 12. Change log
 
 Newest first. **Add an entry for every push to `main`** (see the rules below).
+
+### 2026-12-06 · Every station on the home page, units and map background
+- Home page station switcher: any added station can be shown the same way as yours (`/?station=<number>`). Each added station now keeps its own history from the day it was added. See [5.5](#55-station-switcher-units-and-map).
+- Added stations can be renamed on the Settings page.
+- New **Units** settings (temperature, wind, pressure, rain, distance, heights), used on every page, in alerts and in the summary. Env vars `UNITS_TEMP`, `UNITS_WIND`, `UNITS_PRESSURE`, `UNITS_RAIN`, `UNITS_DISTANCE`, `UNITS_ALTITUDE`.
+- New **Map background** setting (`MAP_BASE`) with key-free maps, plus a switcher on the map.
 
 ### 2026-12-06 · Station METAR on the Aviation page
 - New **Station METAR** card: a METAR coded from your station's readings, or any added station's, over the last 10 or 60 minutes. See [5.4](#54-station-metar-aviation-page).

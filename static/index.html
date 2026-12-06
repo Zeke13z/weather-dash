@@ -39,8 +39,9 @@
       <div class="bolt-flash"></div>
       <div class="overlay">
         <div>
-          <div class="place"><span id="place-name">Home</span><span id="obs-time" class="small" style="opacity:.75"></span></div>
-          <div class="big-temp" id="temp">--<sup>°F</sup></div>
+          <div class="place"><span id="place-name">Home</span><span id="obs-time" class="small" style="opacity:.75"></span>
+            <select id="station-pick" class="station-pick" hidden aria-label="Show another station"></select></div>
+          <div class="big-temp" id="temp">--<sup data-unit="t">°F</sup></div>
           <div class="cond" id="cond">--</div>
           <div class="meta">
             <span>Feels like <b id="feels">--</b></span>
@@ -96,10 +97,10 @@
         </div>
       </div>
       <div class="grid charts">
-        <div class="card"><h3>Temperature &amp; dew point (°F)</h3><div id="ch-temp"></div></div>
-        <div class="card"><h3>Sea-level pressure (inHg)</h3><div id="ch-press"></div></div>
-        <div class="card"><h3>Wind (kt)</h3><div id="ch-wind"></div></div>
-        <div class="card"><h3>Rain (in)</h3><div id="ch-rain"></div></div>
+        <div class="card"><h3>Temperature &amp; dew point (<span data-unit="t">°F</span>)</h3><div id="ch-temp"></div></div>
+        <div class="card"><h3>Sea-level pressure (<span data-unit="p">inHg</span>)</h3><div id="ch-press"></div></div>
+        <div class="card"><h3>Wind (<span data-unit="wind">kt</span>)</h3><div id="ch-wind"></div></div>
+        <div class="card"><h3>Rain (<span data-unit="rain">in</span>)</h3><div id="ch-rain"></div></div>
       </div>
     </section>
 

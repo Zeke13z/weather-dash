@@ -191,7 +191,7 @@ def test_stations_setting_validation():
     from app.settings_store import validate
     v = validate("tempest_stations", [{"id": "230220", "name": " Lake ", "lat": 33, "lon": -96.5,
                                        "device_id": 1247952, "elev_m": 160}])
-    assert v == [{"id": 230220, "name": "Lake", "lat": 33.0, "lon": -96.5, "elev_m": 160.0, "device_id": 1247952}]
+    assert v == [{"id": 230220, "name": "Lake", "lat": 33.0, "lon": -96.5, "elev_m": 160.0, "device_id": 1247952, "timezone": None}]
     assert validate("tempest_stations", [{"id": 5}])[0]["name"] == "Station 5"
     assert validate("tempest_stations", [{"id": 5, "lat": float("nan"), "device_id": True}])[0]["lat"] is None
     for bad in ([{"id": 1}, {"id": 1}], [{"id": "x"}], [{"id": -3}], "230220", [{"id": i} for i in range(1, 10)]):
@@ -300,6 +300,31 @@ def test_station_metar_service_home_and_peer():
     asyncio.run(svc.handle_peer_message({"type": "obs_st", "device_id": 777, "obs": [ob], "summary": {}}))
     p = svc.station_metar("230220", 60)
     assert p["metar"].startswith("METAR T220 ") and p["note"] and [c["id"] for c in p["choices"]] == ["home", "230220"]
+    # The same station on the home page: live numbers, its own history file, renamed name.
+    asyncio.run(svc.handle_peer_message({"type": "evt_strike", "device_id": 777, "evt": [now, 12, 100]}))
+    v = svc.station_view(svc.peer("230220"))
+    assert v["station"]["name"] == "Lake" and abs(v["current"]["temp_f"] - 69.8) < 0.1
+    assert v["history_rows"] == 1 and v["current"]["lightning"]["last_ts"] == now
+    assert os.path.exists(os.path.join(os.path.dirname(s.db_path), "peers", "230220.db"))
+    assert "plain" in v["forecast"] and svc.peer("1") is None and svc.peer("999") is None
+
+
+def test_display_units_and_choices():
+    from app import wx as w
+    from app.settings_store import validate
+    assert w.show_temp(32, {"temp": "C"}) == "0°C" and w.show_temp(72.4, {}) == "72°F"
+    assert w.show_wind(10, {"wind": "mph"}) == "12 mph" and w.show_wind(10, {"wind": "m/s"}) == "5.1 m/s"
+    assert w.show_dist(10, {"distance": "km"}) == "16 km"
+    assert validate("units_pressure", "hPa") == "hPa" and validate("map_base", "satellite") == "satellite"
+    for bad in ("Pa", None, 3):
+        try:
+            validate("units_pressure", bad)
+            raise AssertionError("accepted a bad unit")
+        except ValueError:
+            pass
+    from app import peers as pl
+    score, why = pl.comfort_score({"feels_f": 50, "wind_kt": 20, "gust_kt": 30}, 0, {"temp": "C", "wind": "km/h"})
+    assert any("10° feels-like" in x for x in why) and any("km/h" in x for x in why)
 
 
 def test_launcher_update_and_rollback(monkeypatch, tmp_path):

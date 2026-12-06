@@ -3,6 +3,7 @@
 A locally hosted dashboard for a Tempest weather station. It shows a live 3D sky driven by the station's real readings, a forecast that's easy to read at a glance, long-term history and records, and a second page with aviation detail.
 
 - **Home page** (`/`): current conditions over a 3D scene, a plain-English summary, 3/7/10-day outlook, next 24 hours, other cities (Coppell, TX by default), radar + lightning map, history charts (24 h to 1 yr), and station records.
+- **Any station on the home page**: a dropdown switches the home page to any added Tempest station, shown the same way as yours. Units (°F/°C, kt/mph/km/h/m/s, inHg/hPa, in/mm, …) are set once on the Settings page and used for every station.
 - **Compare page** (`/compare`): your station next to other public Tempest stations you add (by number or tempestwx.com link), with a "nicest weather right now" score and a side-by-side table.
 - **Aviation page** (`/aviation`): altimeter, pressure and density altitude, dew point spread, estimated cloud base, 1/3/6/12/24 h pressure tendency, wind rose, model Skew-T and winds/temps aloft, plus METAR, TAF, flight category and runway crosswinds for KF46, KDAL and KDFW. A **Station METAR** coded from your own station's readings (or an added station's) over the last 10 or 60 minutes.
 - **Units**: °F, knots, inHg, feet, statute miles.
@@ -94,6 +95,8 @@ Everyday settings can be changed on the ⚙ **Settings page** in the browser. Th
 | `CITIES` | `Coppell, TX:32.9546:-97.0150` | `Name:lat:lon;Name:lat:lon` |
 | `TEMPEST_STATIONS` | (none) | Other public Tempest stations to compare, e.g. `230220,12345` (or add them on the Settings page) |
 | `AIRPORTS` | `KF46,KDAL,KDFW` | Known runways are built in for these three |
+| `UNITS_TEMP` / `UNITS_WIND` / `UNITS_PRESSURE` / `UNITS_RAIN` / `UNITS_DISTANCE` / `UNITS_ALTITUDE` | `F` / `kt` / `inHg` / `in` / `SM` / `ft` | Display units (also on the Settings page). Options: `C`; `mph`, `km/h`, `m/s`; `hPa`, `mmHg`; `mm`; `mi`, `km`, `NM`; `m` |
+| `MAP_BASE` | `auto` | Map background: `auto` (CARTO), `osm`, `satellite`, `topo`, `esri-gray`, `esri-dark`. None need an API key. |
 | `METAR_IDENT` | `TMPS` | 4-character ident used in the Station METAR |
 | `BACKFILL_DAYS` | `365` | History downloaded on first start, 1 call per day |
 | `ALERT_LIGHTNING_SM` / `ALERT_GUST_KT` / `ALERT_FREEZE_F` | 10 / 30 / 32 | Alert thresholds |

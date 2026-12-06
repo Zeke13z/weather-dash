@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import time
 from datetime import datetime, timedelta
 from typing import Any, Optional
@@ -91,7 +92,7 @@ class Service:
         self._airport_models: dict[str, dict] = {}
         # Other people's stations (Compare page): latest obs per station id, model per id.
         self.peer_obs: dict[int, dict] = {}
-        self.peer_hist: dict[int, list[dict]] = {}  # last ~3.5 h of rows per station (Station METAR)
+        self._peer_dbs: dict[int, History] = {}  # each added station's own history, from when it was added
         self._peer_models: dict[int, dict] = {}
         self.peer_ws_status = "off"
         self._peer_task: Optional[asyncio.Task] = None
@@ -174,6 +175,8 @@ class Service:
             self.udp.close()
         await self.client.aclose()
         self.db.conn.close()
+        for pdb in self._peer_dbs.values():
+            pdb.conn.close()
 
     def _ws_status(self, status: str) -> None:
         self.ws_status = status
@@ -228,6 +231,8 @@ class Service:
             self.tasks = [t for t in self.tasks if not t.done()]
             self.tasks.append(asyncio.create_task(self._safe(self.peers_changed(refresh_models=True), "peers")))
         self._cache.pop("current", None)
+        if any(k.startswith("units_") for k in changed) or "map_base" in changed:
+            self.publish("display", {"units": self.s.units(), "map_base": self.s.map_base})
         self.publish("alerts", self.alerts())
 
     async def _refresh_places(self) -> None:
@@ -295,7 +300,7 @@ class Service:
             if offset > 1:
                 done.add(day)
                 self.db.set_meta("backfill_done", json.dumps(sorted(done)))
-        self._cache.pop("records", None)
+        self._cache.pop("records-home", None)
         if failed:
             raise RuntimeError(f"{failed} day(s) failed to backfill; they will be retried on next start")
 
@@ -406,7 +411,6 @@ class Service:
                 self._peer_retry_at = 0.0
             keep = {p["id"] for p in self.s.tempest_stations}
             self.peer_obs = {k: v for k, v in self.peer_obs.items() if k in keep}
-            self.peer_hist = {k: v for k, v in self.peer_hist.items() if k in keep}
             self._restart_peer_feed()
         if refresh_models and self.s.tempest_stations:
             await self._safe(self.poll_models(), "open-meteo")
@@ -429,25 +433,48 @@ class Service:
     def _peer_ws_state(self, status: str) -> None:
         self.peer_ws_status = status
 
+    def peer(self, station_id: Any) -> Optional[dict]:
+        """An added station's saved entry, by number (int or str)."""
+        return next((p for p in self.s.tempest_stations
+                     if str(p["id"]) == str(station_id) and p["id"] != self.station.station_id), None)
+
+    def peer_db(self, peer: dict) -> History:
+        """Each added station keeps its own history file next to ours: <data>/peers/<id>.db.
+        Tempest won't share their past readings with our token, so it starts when they're added."""
+        pid = peer["id"]
+        db = self._peer_dbs.get(pid)
+        if db is None:
+            folder = os.path.join(os.path.dirname(os.path.abspath(self.db.path)), "peers")
+            os.makedirs(folder, exist_ok=True)
+            tz = peer.get("timezone") or self.s.timezone
+            db = History(os.path.join(folder, f"{int(pid)}.db"), tz, peer.get("elev_m") or 0)
+            self._peer_dbs[pid] = db
+        return db
+
     async def handle_peer_message(self, msg: dict) -> None:
-        if msg.get("type") != "obs_st":
-            return
+        kind = msg.get("type")
         dev = msg.get("device_id")
         peer = next((p for p in self.s.tempest_stations if p.get("device_id") == dev), None)
-        obs = msg.get("obs") or []
-        if not peer or not obs or not obs[-1]:
+        if not peer or peer["id"] == self.station.station_id:
             return
+        if kind == "evt_strike":
+            evt = msg.get("evt") or []
+            if len(evt) >= 3:
+                self.peer_db(peer).add_strike(int(evt[0]), evt[1], evt[2])
+            return
+        if kind != "obs_st":
+            return
+        obs = [o for o in (msg.get("obs") or []) if o]
+        if not obs:
+            return
+        self.peer_db(peer).add_obs(obs)
         ob = obs[-1]
         old = self.peer_obs.get(peer["id"])
         if old and old["ob"][0] >= ob[0]:
             return
         self.peer_obs[peer["id"]] = {"ob": list(ob), "summary": msg.get("summary") or {}, "at": time.time()}
-        hist = self.peer_hist.setdefault(peer["id"], [])
-        hist.append(stationmetar.row_from_obs(ob))
-        cutoff = ob[0] - 3.5 * 3600
-        while hist and hist[0]["ts"] < cutoff:
-            hist.pop(0)
         self.publish("compare", self.compare())
+        self.publish("station", {"id": peer["id"], "ts": ob[0]})
 
     def compare(self) -> dict:
         """Your station next to each added station, with a comfort score each."""
@@ -491,7 +518,7 @@ class Service:
         for r in rows:
             fresh = r.get("ts") and now_ts - r["ts"] < 20 * 60
             r["stale"] = bool(r.get("ts")) and not fresh
-            r["score"], r["reasons"] = peerlib.comfort_score(r, now_ts) if fresh else (None, [])
+            r["score"], r["reasons"] = peerlib.comfort_score(r, now_ts, self.s.units()) if fresh else (None, [])
         scored = [r for r in rows if r["score"] is not None]
         top = max((r["score"] for r in scored), default=None)
         best_ids = [r["id"] for r in scored if r["score"] == top] if len(scored) > 1 else []
@@ -507,35 +534,30 @@ class Service:
             for p in self.s.tempest_stations if p["id"] != self.station.station_id]
         base = {"window_min": window, "station": station, "choices": choices}
         if station in ("home", "", str(self.station.station_id)):
-            latest = self.db.latest_ts()
-            if not latest:
-                return {**base, "metar": None, "reason": "No readings yet"}
-            start = latest - window * 60 + 1
-            rows = [dict(r) for r in self.db.conn.execute(
-                "SELECT * FROM obs WHERE ts BETWEEN ? AND ? ORDER BY ts", (start, latest)).fetchall()]
-            out = stationmetar.build(
-                rows, ident=self.s.metar_ident, elev_m=self.station.elev_m, window_min=window,
-                strikes=self.db.strikes_since(latest - 900), rain_last_hr_mm=self.db.rain_since(latest - 3599),
-                pressure_3h_mb=self.db.value_near("station_mb", latest - 10800))
-            return {**base, **out, "name": self.station.name}
-        p = next((x for x in self.s.tempest_stations if str(x["id"]) == station), None)
-        if not p:
-            return {**base, "metar": None, "reason": "That station isn't in your list"}
-        hist = self.peer_hist.get(p["id"], [])
-        if not hist:
-            return {**base, "metar": None, "name": p.get("name"),
-                    "reason": "Waiting for this station's readings (about one a minute)"}
-        end = hist[-1]["ts"]
-        rows = [r for r in hist if r["ts"] > end - window * 60]
-        old = [r for r in hist if abs(r["ts"] - (end - 10800)) <= 600 and r.get("station_mb") is not None]
-        summary = (self.peer_obs.get(p["id"]) or {}).get("summary") or {}
+            db, elev, ident, name, note = self.db, self.station.elev_m, self.s.metar_ident, self.station.name, None
+        else:
+            p = self.peer(station)
+            if not p:
+                return {**base, "metar": None, "reason": "That station isn't in your list"}
+            db, elev, name = self.peer_db(p), p.get("elev_m"), p.get("name")
+            ident = f"T{str(p['id'])[-3:]:0>3}"
+            note = None
+        latest = db.latest_ts()
+        if not latest:
+            return {**base, "metar": None, "name": name,
+                    "reason": "No readings yet" if db is self.db else "Waiting for this station's readings (about one a minute)"}
+        start = latest - window * 60 + 1
+        rows = [dict(r) for r in db.conn.execute(
+            "SELECT * FROM obs WHERE ts BETWEEN ? AND ? ORDER BY ts", (start, latest)).fetchall()]
+        if db is not self.db:
+            covered = (latest - (db.first_ts() or latest)) / 60 + 1
+            if covered < window:
+                note = f"Only {round(covered)} min of readings so far (this station's history starts when it was added)"
         out = stationmetar.build(
-            rows, ident=f"T{str(p['id'])[-3:]:0>3}", elev_m=p.get("elev_m"), window_min=window,
-            rain_last_hr_mm=summary.get("precip_total_1h"),
-            pressure_3h_mb=min(old, key=lambda r: abs(r["ts"] - (end - 10800)))["station_mb"] if old else None)
-        covered = (end - hist[0]["ts"]) / 60 + 1
-        note = None if covered >= window else f"Only {round(covered)} min of readings so far (history starts when the app does)"
-        return {**base, **out, "name": p.get("name"), "note": note}
+            rows, ident=ident, elev_m=elev, window_min=window,
+            strikes=db.strikes_since(latest - 900), rain_last_hr_mm=db.rain_since(latest - 3599),
+            pressure_3h_mb=db.value_near("station_mb", latest - 10800))
+        return {**base, **out, "name": name, "note": note}
 
     # ---- third party --------------------------------------------------------
 
@@ -649,21 +671,42 @@ class Service:
         hit = self._cache.get("current")
         if hit and hit[0] == key:
             return hit[1]
-        val = self._current()
+        rapid = self.rapid if self.rapid and time.time() - self.rapid["ts"] < 60 else None
+        val = self._build_current(self.last_obs, self.db, self.station.elev_m, self._tz(), rapid, self.last_obs_source)
         self._cache["current"] = (key, val)
         return val
 
-    def records(self, compute) -> Any:
-        """Records scan all history, so cache them for 10 minutes."""
-        hit = self._cache.get("records")
+    def peer_current(self, p: dict) -> Optional[dict]:
+        """The same "right now" numbers as current(), for an added station."""
+        got = self.peer_obs.get(p["id"])
+        if not got:
+            return None
+        key = (got["ob"][0], int(time.time() // 30))
+        hit = self._cache.get(f"current-{p['id']}")
+        if hit and hit[0] == key:
+            return hit[1]
+        tz = self._tz_named(p.get("timezone"))
+        val = self._build_current(got["ob"], self.peer_db(p), p.get("elev_m") or 0, tz, None, "websocket")
+        self._cache[f"current-{p['id']}"] = (key, val)
+        return val
+
+    def _tz_named(self, name: Optional[str]) -> ZoneInfo:
+        try:
+            return ZoneInfo(name) if name else self._tz()
+        except Exception:  # noqa: BLE001
+            return self._tz()
+
+    def records(self, compute, key: str = "home") -> Any:
+        """Records scan all history, so cache them for 10 minutes (per station)."""
+        hit = self._cache.get(f"records-{key}")
         if hit and time.time() - hit[0] < 600:
             return hit[1]
         val = compute()
-        self._cache["records"] = (time.time(), val)
+        self._cache[f"records-{key}"] = (time.time(), val)
         return val
 
-    def _current(self) -> Optional[dict]:
-        ob = self.last_obs
+    def _build_current(self, ob: list, db: History, elev: Optional[float], tz: ZoneInfo,
+                       rapid: Optional[dict], source: str) -> dict:
 
         def g(i):
             return ob[i] if len(ob) > i else None
@@ -673,17 +716,15 @@ class Service:
         td_c = wx.dew_point_c(t_c, rh)
         t_f, td_f = wx.c_to_f(t_c), wx.c_to_f(td_c)
         wind_kt, gust_kt, lull_kt = wx.ms_to_kt(g(2)), wx.ms_to_kt(g(3)), wx.ms_to_kt(g(1))
-        elev = self.station.elev_m
         altim = wx.altimeter_setting_mb(stn, elev)
         slp = wx.sea_level_pressure_mb(stn, elev, t_c)
         interval = g(17) or 1
         rain_rate = (wx.mm_to_in(g(12) or 0) or 0) * 60 / max(1, interval)
-        tz = self._tz()
         now_local = datetime.fromtimestamp(ts, tz)
         today = now_local.strftime("%Y-%m-%d")
         yesterday = (now_local - timedelta(days=1)).strftime("%Y-%m-%d")
         hi = lo = gust_today = None
-        stats = self.db.conn.execute(
+        stats = db.conn.execute(
             "SELECT MAX(temp_c) hi, MIN(temp_c) lo, MAX(wind_gust) g FROM obs WHERE local_date=?",
             (today,)).fetchone()
         if stats:
@@ -691,30 +732,29 @@ class Service:
 
         trend = {}
         for hours in (1, 3, 6, 12, 24):
-            past = self.db.value_near("station_mb", ts - hours * 3600)
+            past = db.value_near("station_mb", ts - hours * 3600)
             trend[f"d{hours}h_inhg"] = None if past is None or stn is None else wx.mb_to_inhg(stn - past)
         temp_trend_1h = None
-        past_t = self.db.value_near("temp_c", ts - 3600)
+        past_t = db.value_near("temp_c", ts - 3600)
         if past_t is not None and t_c is not None:
             temp_trend_1h = (t_c - past_t) * 9 / 5
 
-        strikes_3h = self.db.strikes_since(ts - 3 * 3600)
+        strikes_3h = db.strikes_since(ts - 3 * 3600)
         last_strike = strikes_3h[-1] if strikes_3h else None
         strike_1h = sum(1 for s in strikes_3h if s["ts"] >= ts - 3600)
         # Counts from obs records too (covers REST-only operation where events are not seen).
-        cnt = self.db.conn.execute(
+        cnt = db.conn.execute(
             "SELECT COALESCE(SUM(strike_count),0) c FROM obs WHERE ts >= ?", (ts - 3600,)).fetchone()["c"]
-        cnt3 = self.db.conn.execute(
+        cnt3 = db.conn.execute(
             "SELECT COALESCE(SUM(strike_count),0) c FROM obs WHERE ts >= ?", (ts - 10800,)).fetchone()["c"]
-        last_obs_strike = self.db.conn.execute(
+        last_obs_strike = db.conn.execute(
             "SELECT ts, strike_dist_km FROM obs WHERE strike_count > 0 ORDER BY ts DESC LIMIT 1").fetchone()
         if not last_strike and last_obs_strike:
             last_strike = {"ts": last_obs_strike["ts"], "distance_km": last_obs_strike["strike_dist_km"]}
 
         bf = wx.beaufort(wind_kt)
-        rapid = self.rapid if self.rapid and time.time() - self.rapid["ts"] < 60 else None
         return {
-            "ts": ts, "source": self.last_obs_source,
+            "ts": ts, "source": source,
             "temp_f": t_f, "dew_f": td_f, "rh": rh,
             "spread_f": None if t_f is None or td_f is None else t_f - td_f,
             "feels_f": wx.feels_like_f(t_f, rh, wind_kt),
@@ -735,9 +775,9 @@ class Service:
             "air_density": wx.air_density(stn, t_c) if stn and t_c is not None else None,
             "rain_rate_inhr": rain_rate, "rain_intensity": wx.rain_intensity(rain_rate),
             "precip_type": wx.precip_type_name(g(13)),
-            "rain_today_in": wx.mm_to_in(self.db.rain_for_date(today)),
-            "rain_yesterday_in": wx.mm_to_in(self.db.rain_for_date(yesterday)),
-            "rain_last_hr_in": wx.mm_to_in(self.db.rain_since(ts - 3600)),
+            "rain_today_in": wx.mm_to_in(db.rain_for_date(today)),
+            "rain_yesterday_in": wx.mm_to_in(db.rain_for_date(yesterday)),
+            "rain_last_hr_in": wx.mm_to_in(db.rain_since(ts - 3600)),
             "uv": g(10), "solar_wm2": g(11), "lux": g(9),
             "lightning": {
                 "count_1h": max(cnt, strike_1h), "count_3h": max(cnt3, len(strikes_3h)),
@@ -749,13 +789,18 @@ class Service:
 
     def forecast(self) -> dict:
         """10-day daily + hourly, Tempest's own forecast first, Open-Meteo filling gaps."""
-        model = self.home_model or {}
+        return self._build_forecast(self.home_model or {}, self.tempest_forecast, self.current())
+
+    def peer_forecast(self, p: dict) -> dict:
+        """Added stations: Open-Meteo at their location (Tempest won't share their forecast with our token)."""
+        return self._build_forecast(self._peer_models.get(p["id"]) or {}, None, self.peer_current(p))
+
+    def _build_forecast(self, model: dict, tf: Optional[dict], cur: Optional[dict]) -> dict:
         model_days = {d["date"]: d for d in model.get("daily", [])}
         days: list[dict] = []
         hours: list[dict] = []
         summary_now = None
         source = "open-meteo"
-        tf = self.tempest_forecast
         if tf and tf.get("forecast"):
             source = "tempest"
             tz = self._tz()
@@ -798,12 +843,12 @@ class Service:
             c = model["current"]
             summary_now = {"text": c.get("text"), "icon": c.get("icon"), "is_day": c.get("is_day")}
         return {"source": source, "now": summary_now, "daily": days[:10], "hourly": hours[:48],
-                "model_now": model.get("current"), "plain": self.plain_summary(days, hours)}
+                "model_now": model.get("current"), "plain": self.plain_summary(days, hours, cur)}
 
-    def plain_summary(self, days: list[dict], hours: list[dict]) -> list[str]:
+    def plain_summary(self, days: list[dict], hours: list[dict], cur: Optional[dict] = None) -> list[str]:
         """A few sentences in everyday language for the front page."""
         lines: list[str] = []
-        cur = self.current()
+        U = self.s.units()
         if cur and cur.get("temp_f") is not None:
             t = cur["temp_f"]
             feel = ("hot" if t >= 90 else "warm" if t >= 78 else "pleasant" if t >= 62
@@ -814,7 +859,7 @@ class Service:
         if days:
             today = days[0]
             if today.get("high_f") is not None and today.get("low_f") is not None:
-                lines.append(f"Today: {today.get('text') or ''}, high {round(today['high_f'])}°, low {round(today['low_f'])}°.".replace(": ,", ":"))
+                lines.append(f"Today: {today.get('text') or ''}, high {wx.show_temp(today['high_f'], U, False)}, low {wx.show_temp(today['low_f'], U, False)}.".replace(": ,", ":"))
         wet = [d for d in days[1:4] if (d.get("precip_prob") or 0) >= 50]
         if wet:
             d = wet[0]
@@ -830,11 +875,12 @@ class Service:
         if days and len(days) >= 7:
             highs = [d["high_f"] for d in days[:7] if d.get("high_f") is not None]
             if highs:
-                lines.append(f"This week ranges from {round(min(highs))}° to {round(max(highs))}° for highs.")
+                lines.append(f"This week ranges from {wx.show_temp(min(highs), U, False)} to {wx.show_temp(max(highs), U, False)} for highs.")
         return lines
 
     def alerts(self) -> list[dict]:
         s = self.s
+        U = s.units()
         out: list[dict] = []
         now = time.time()
         cur = self.current()
@@ -854,12 +900,12 @@ class Service:
             closest = min(wx.km_to_sm(x["distance_km"]) for x in strikes)
             total = sum(x["n"] for x in strikes)
             out.append({"id": "lightning", "event": "Lightning nearby", "severity": "Severe", "kind": "lightning",
-                        "headline": f"{total} strike(s) within {s.alert_lightning_sm:g} SM in the last "
-                                    f"{s.alert_lightning_minutes} min. Closest {closest:.0f} SM.",
+                        "headline": f"{total} strike(s) within {wx.show_dist(s.alert_lightning_sm, U)} in the last "
+                                    f"{s.alert_lightning_minutes} min. Closest {wx.show_dist(closest, U)}.",
                         "source": "Tempest"})
         if cur and cur.get("temp_f") is not None and cur["temp_f"] <= s.alert_freeze_f:
             out.append({"id": "freeze-now", "event": "Freezing now", "severity": "Moderate", "kind": "freeze",
-                        "headline": f"It's {cur['temp_f']:.0f}°F at the station.", "source": "Tempest"})
+                        "headline": f"It's {wx.show_temp(cur['temp_f'], U)} at the station.", "source": "Tempest"})
         else:
             fc = self.forecast()
             cold = [d for d in fc["daily"][:2] if d.get("low_f") is not None and d["low_f"] <= s.alert_freeze_f]
@@ -867,18 +913,38 @@ class Service:
                 d = cold[0]
                 day = datetime.fromisoformat(d["date"]).strftime("%A")
                 out.append({"id": "freeze-fc", "event": "Freeze expected", "severity": "Moderate", "kind": "freeze",
-                            "headline": f"Low near {d['low_f']:.0f}°F forecast {day}.", "source": "Forecast"})
+                            "headline": f"Low near {wx.show_temp(d['low_f'], U)} forecast {day}.", "source": "Forecast"})
         recent_gust = self.db.conn.execute(
             "SELECT MAX(wind_gust) g, MAX(wind_avg) w FROM obs WHERE ts >= ?", (int(now - 900),)).fetchone()
         g_kt = wx.ms_to_kt(recent_gust["g"]) if recent_gust and recent_gust["g"] is not None else 0
         w_kt = wx.ms_to_kt(recent_gust["w"]) if recent_gust and recent_gust["w"] is not None else 0
         if g_kt >= s.alert_gust_kt or w_kt >= s.alert_sustained_kt:
             out.append({"id": "wind", "event": "High wind", "severity": "Moderate", "kind": "wind",
-                        "headline": f"Gusts to {g_kt:.0f} kt, sustained {w_kt:.0f} kt in the last 15 min.",
+                        "headline": f"Gusts to {wx.show_wind(g_kt, U)}, sustained {wx.show_wind(w_kt, U)} in the last 15 min.",
                         "source": "Tempest"})
         for a in self.nws_alerts:
             out.append({**{k: v for k, v in a.items() if k != "geometry"}, "kind": "nws"})
         return out
+
+    def station_view(self, p: dict) -> dict:
+        """What the home page needs to show an added station the same way as yours."""
+        db = self.peer_db(p)
+        return {
+            "kind": "peer", "id": p["id"],
+            "station": {"name": p.get("name") or f"Station {p['id']}", "station_id": p["id"],
+                        "lat": p.get("lat"), "lon": p.get("lon"), "elev_m": p.get("elev_m"),
+                        "elev_ft": wx.m_to_ft(p.get("elev_m")), "timezone": p.get("timezone") or self.s.timezone,
+                        "url": f"https://tempestwx.com/station/{p['id']}/"},
+            "current": self.peer_current(p), "forecast": self.peer_forecast(p),
+            "history_since": db.first_ts(), "history_rows": db.count(),
+            "feed": self.peer_ws_status if not self.s.is_demo else "demo",
+        }
+
+    def stations_list(self) -> list[dict]:
+        """Home first, then each added station: for the station switcher."""
+        return [{"id": "home", "name": self.station.name}] + [
+            {"id": str(p["id"]), "name": p.get("name") or f"Station {p['id']}"}
+            for p in self.s.tempest_stations if p["id"] != self.station.station_id]
 
     def status(self) -> dict:
         return {
@@ -894,4 +960,6 @@ class Service:
             "history_since": self.db.first_ts(),
             "errors": self.errors,
             "updated": self.updated,
+            "units": self.s.units(), "map_base": self.s.map_base,
+            "stations": self.stations_list(),
         }
