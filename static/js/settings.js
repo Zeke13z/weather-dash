@@ -1,6 +1,6 @@
 // Settings page: renders every editable setting from /api/settings, grouped,
 // and saves only what changed. Validation happens on the server too.
-import { $, $$, api, esc, initTheme } from "./common.js";
+import { $, $$, api, esc, initTheme, setUnits, unit } from "./common.js";
 
 let fields = [];
 let draft = {}; // key -> new value (null = reset to default)
@@ -8,6 +8,28 @@ let badInputs = {}; // key -> true while a number box holds an invalid value
 let pendingAdds = []; // airport codes typed but not yet confirmed
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+// Alert thresholds are stored in US units; show them in the units picked under "Units".
+function shown(f, v) {
+  if (!f.unit || typeof v !== "number") return v;
+  if (f.unit === "t") return +(unit.t === "°C" ? (v - 32) * 5 / 9 : v).toFixed(1);
+  const k = f.unit === "wind" ? { kt: 1, mph: 1.150779, "km/h": 1.852, "m/s": 0.514444 }[unit.wind]
+    : { SM: 1, mi: 1, km: 1.609344, NM: 0.868976 }[unit.dist];
+  return +(v * (k || 1)).toFixed(1);
+}
+function stored(f, v) {
+  if (!f.unit) return v;
+  if (f.unit === "t") return unit.t === "°C" ? v * 9 / 5 + 32 : v;
+  const k = f.unit === "wind" ? { kt: 1, mph: 1.150779, "km/h": 1.852, "m/s": 0.514444 }[unit.wind]
+    : { SM: 1, mi: 1, km: 1.609344, NM: 0.868976 }[unit.dist];
+  return v / (k || 1);
+}
+const labelOf = (f) => (f.unit ? `${f.label.replace(/\s*\([^)]*\)$/, "")} (${unit[f.unit]})` : f.label);
+function syncUnits() {
+  const u = (k) => fields.find((f) => f.key === k)?.value;
+  setUnits({ temp: u("units_temp"), wind: u("units_wind"), pressure: u("units_pressure"), rain: u("units_rain"),
+    distance: u("units_distance"), altitude: u("units_altitude") });
+}
 
 function current(f) { return f.key in draft ? (draft[f.key] === null ? f.default : draft[f.key]) : f.value; }
 
@@ -30,9 +52,14 @@ function input(f) {
     return `<label class="switch"><input type="checkbox" id="${id}" ${v ? "checked" : ""}><span></span></label>`;
   }
   if (f.type === "int" || f.type === "float") {
-    return `<input class="in" type="number" id="${id}" value="${esc(v)}" min="${f.min}" max="${f.max}" step="${f.step || 1}">`;
+    const lo = shown(f, f.min), hi = shown(f, f.max);
+    return `<input class="in" type="number" id="${id}" value="${esc(shown(f, v))}" min="${Math.min(lo, hi)}" max="${Math.max(lo, hi)}" step="${f.unit ? "any" : f.step || 1}">`;
+  }
+  if (f.type === "choice") {
+    return `<select class="in" id="${id}">${f.choices.map(([val, label]) => `<option value="${esc(val)}" ${val === v ? "selected" : ""}>${esc(label)}</option>`).join("")}</select>`;
   }
   if (f.type === "text") return `<input class="in" type="text" id="${id}" value="${esc(v)}" maxlength="60">`;
+  if (f.type === "ident") return `<input class="in short" type="text" id="${id}" value="${esc(v)}" maxlength="4" style="text-transform:uppercase">`;
   if (f.type === "airports") {
     return `<div class="chips" id="${id}">${v.map((a) => `<span class="chip on">${esc(a)}<button type="button" data-del="${esc(a)}" aria-label="Remove ${esc(a)}">×</button></span>`).join("")}
       <input class="in short" placeholder="Add (e.g. KADS)" maxlength="4" data-add></div>`;
@@ -44,7 +71,7 @@ function input(f) {
   }
   if (f.type === "stations") {
     return `<div id="${id}" class="cities-edit">
-      ${v.map((p, i) => `<div class="city-row"><b>${esc(p.name || `Station ${p.id}`)}</b><span class="faint">#${esc(p.id)}</span><a class="small" href="https://tempestwx.com/station/${encodeURIComponent(p.id)}/" target="_blank" rel="noopener">view</a><button type="button" class="btn small" data-rm="${i}">Remove</button></div>`).join("") || `<div class="faint small">No stations yet.</div>`}
+      ${v.map((p, i) => `<div class="city-row"><input class="in name-in" data-name="${i}" value="${esc(p.name || `Station ${p.id}`)}" maxlength="60" aria-label="Name for station ${esc(p.id)}"><span class="faint">#${esc(p.id)}</span><a class="small" href="https://tempestwx.com/station/${encodeURIComponent(p.id)}/" target="_blank" rel="noopener">view</a><button type="button" class="btn small" data-rm="${i}">Remove</button></div>`).join("") || `<div class="faint small">No stations yet.</div>`}
       <div class="city-search station-add"><input class="in" placeholder="Station number or tempestwx.com/station/… link" data-sq><button type="button" class="btn small" data-sadd>Add</button></div>
       <div class="faint small" data-smsg></div></div>`;
   }
@@ -53,13 +80,14 @@ function input(f) {
 
 function render() {
   pendingAdds = [];
+  syncUnits();
   const groups = [...new Set(fields.map((f) => f.group))];
   $("#form").innerHTML = groups.map((g) => `
     <section><div class="section-head"><h2>${esc(g)}</h2></div>
       <div class="card setting-list">
         ${fields.filter((f) => f.group === g).map((f) => `
           <div class="setting" data-key="${f.key}">
-            <div class="s-label"><label for="f-${f.key}">${esc(f.label)}</label>
+            <div class="s-label"><label for="f-${f.key}">${esc(labelOf(f))}</label>
               ${f.live ? "" : `<span class="tag">restart</span>`}${(f.key in draft ? draft[f.key] !== null : f.overridden) ? `<button type="button" class="link" data-reset="${f.key}">Reset to default</button>` : ""}
               <div class="faint small">${esc(f.help || "")}</div></div>
             <div class="s-input">${input(f)}</div>
@@ -75,15 +103,28 @@ function wire() {
     if (f.type === "bool") el.addEventListener("change", () => setDraft(f, el.checked));
     else if (f.type === "int" || f.type === "float") {
       el.addEventListener("input", () => {
-        const n = Number(el.value);
+        let n = Number(el.value);
+        if (f.unit && Number.isFinite(n)) n = +stored(f, n).toFixed(2);
         // Empty or invalid: flag it and keep the last good value (don't silently reset).
-        const ok = el.value.trim() !== "" && Number.isFinite(n) && n >= f.min && n <= f.max && (f.type === "float" || Number.isInteger(n));
+        const ok = el.value.trim() !== "" && Number.isFinite(n) && n >= f.min - 0.05 && n <= f.max + 0.05 && (f.type === "float" || Number.isInteger(n));
+        if (ok) n = Math.min(f.max, Math.max(f.min, n));
         el.classList.toggle("bad", !ok);
         if (ok) setDraft(f, n); else delete draft[f.key];
         badInputs[f.key] = !ok;
         updateBar();
       });
-    } else if (f.type === "text") el.addEventListener("input", () => setDraft(f, el.value.trim() || "Home"));
+    } else if (f.type === "choice") el.addEventListener("change", () => setDraft(f, el.value));
+    else if (f.type === "text") el.addEventListener("input", () => setDraft(f, el.value.trim() || "Home"));
+    else if (f.type === "ident") {
+      el.addEventListener("input", () => {
+        const v = el.value.trim().toUpperCase();
+        const ok = /^[A-Z0-9]{4}$/.test(v);
+        el.classList.toggle("bad", !ok);
+        if (ok) setDraft(f, v); else delete draft[f.key];
+        badInputs[f.key] = !ok;
+        updateBar();
+      });
+    }
     else if (f.type === "airports") {
       el.addEventListener("click", (e) => {
         const a = e.target.dataset.del;
@@ -108,6 +149,12 @@ function wire() {
       el.addEventListener("click", (e) => {
         if (e.target.dataset.rm !== undefined) { const v = [...current(f)]; v.splice(+e.target.dataset.rm, 1); setDraft(f, v); render(); }
       });
+      // Rename a station: the name is yours to choose (blank becomes "Station <number>").
+      el.querySelectorAll("[data-name]").forEach((inp) => inp.addEventListener("input", () => {
+        const v = current(f).map((p) => ({ ...p }));
+        v[+inp.dataset.name].name = inp.value.trim() || `Station ${v[+inp.dataset.name].id}`;
+        setDraft(f, v);
+      }));
       const add = async () => {
         const text = q.value.trim();
         if (!text) return;

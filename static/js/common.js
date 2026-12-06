@@ -5,19 +5,61 @@ export const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
 export async function api(path) {
   const r = await fetch(path, { cache: "no-store" });
-  if (!r.ok) throw new Error(`${path}: ${r.status}`);
+  if (!r.ok) throw Object.assign(new Error(`${path}: ${r.status}`), { status: r.status });
   return r.json();
 }
 
-// ---------- formatting (US aviation units, °F) ----------
+// ---------- units ----------
+// The server always sends US aviation units (°F, kt, inHg, in, SM, ft). These helpers
+// convert them to the units picked on the Settings page, so every station looks the same.
 const isNum = (v) => typeof v === "number" && Number.isFinite(v);
+let U = { temp: "F", wind: "kt", pressure: "inHg", rain: "in", distance: "SM", altitude: "ft" };
+const WIND = { kt: 1, mph: 1.150779, "km/h": 1.852, "m/s": 0.514444 };
+const PRESS = { inHg: 1, hPa: 33.8639, mmHg: 25.4 };
+const DIST = { SM: 1, mi: 1, km: 1.609344, NM: 0.868976 };
+export function setUnits(u) {
+  if (u && typeof u === "object") U = { ...U, ...u };
+  for (const el of document.querySelectorAll("[data-unit]")) el.textContent = unit[el.dataset.unit] ?? el.textContent;
+}
+export const units = () => ({ ...U });
+// Value converters (numbers in, numbers out). null/undefined pass through.
+export const cv = {
+  t: (f) => (isNum(f) && U.temp === "C" ? (f - 32) * 5 / 9 : f),
+  dt: (df) => (isNum(df) && U.temp === "C" ? df * 5 / 9 : df), // a temperature difference
+  wind: (kt) => (isNum(kt) ? kt * (WIND[U.wind] || 1) : kt),
+  p: (inhg) => (isNum(inhg) ? inhg * (PRESS[U.pressure] || 1) : inhg),
+  rain: (inch) => (isNum(inch) && U.rain === "mm" ? inch * 25.4 : inch),
+  dist: (sm) => (isNum(sm) ? sm * (DIST[U.distance] || 1) : sm),
+  alt: (ft) => (isNum(ft) && U.altitude === "m" ? ft * 0.3048 : ft),
+};
+// Unit labels.
+export const unit = {
+  get t() { return U.temp === "C" ? "°C" : "°F"; },
+  get wind() { return U.wind; },
+  get p() { return U.pressure; },
+  get rain() { return U.rain; },
+  get rate() { return `${U.rain}/hr`; },
+  get dist() { return U.distance; },
+  get alt() { return U.altitude; },
+};
+const pDec = () => (U.pressure === "inHg" ? 2 : 1);
+
 export const fmt = {
   n(v, d = 0) { return isNum(v) ? v.toFixed(d) : "--"; },
-  t(v) { return isNum(v) ? `${Math.round(v)}°` : "--"; },
-  kt(v) { return isNum(v) ? `${Math.round(v)}` : "--"; },
-  inhg(v) { return isNum(v) ? v.toFixed(2) : "--"; },
-  rain(v) { return isNum(v) ? (v > 0 && v < 0.01 ? "<0.01" : v.toFixed(2)) : "--"; },
-  ft(v) { return isNum(v) ? Math.round(v).toLocaleString() : "--"; },
+  // Each of these takes the US value from the server and shows it in the chosen unit.
+  t(v) { return isNum(v) ? `${Math.round(cv.t(v))}°` : "--"; },
+  t1(v) { return isNum(v) ? `${cv.t(v).toFixed(1)}°` : "--"; },
+  dt(v, d = 1) { return fmt.signed(cv.dt(v), d) + (isNum(v) ? "°" : ""); },
+  kt(v) { return isNum(v) ? (U.wind === "m/s" ? cv.wind(v).toFixed(1) : `${Math.round(cv.wind(v))}`) : "--"; },
+  inhg(v) { return isNum(v) ? cv.p(v).toFixed(pDec()) : "--"; },
+  dp(v) { return fmt.signed(cv.p(v), pDec()); }, // a pressure change
+  rain(v) {
+    if (!isNum(v)) return "--";
+    const x = cv.rain(v), d = U.rain === "mm" ? 1 : 2, min = U.rain === "mm" ? 0.1 : 0.01;
+    return x > 0 && x < min ? `<${min}` : x.toFixed(d);
+  },
+  ft(v) { return isNum(v) ? Math.round(cv.alt(v)).toLocaleString() : "--"; },
+  dist(v, d = 0) { return isNum(v) ? cv.dist(v).toFixed(d) : "--"; },
   signed(v, d = 2) { return isNum(v) ? (v > 0 ? "+" : v < 0 ? "−" : "±") + Math.abs(v).toFixed(d) : "--"; },
   pct(v) { return isNum(v) ? `${Math.round(v)}%` : "--"; },
   dir(v) { return isNum(v) ? String(Math.round(v) % 360 || 360).padStart(3, "0") + "°" : "--"; },
@@ -54,6 +96,8 @@ export function connectStream(handlers) {
   let lastEvent = Date.now();
   const open = () => {
     es = new EventSource("/api/stream");
+    // Units or map changed on the Settings page: reload so every number is redrawn.
+    es.addEventListener("display", () => setTimeout(() => location.reload(), Math.random() * 3000));
     for (const [name, fn] of Object.entries(handlers)) {
       es.addEventListener(name, (e) => { lastEvent = Date.now(); try { fn(JSON.parse(e.data)); } catch (err) { console.error(err); } });
     }

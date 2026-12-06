@@ -46,6 +46,7 @@ def shape_meta(station: dict) -> dict:
         "lat": station.get("latitude"), "lon": station.get("longitude"),
         "elev_m": (station.get("station_meta") or {}).get("elevation"),
         "device_id": device_id,
+        "timezone": station.get("timezone") if isinstance(station.get("timezone"), str) else None,
     }
 
 
@@ -74,12 +75,15 @@ def clean_entry(raw: Any) -> dict:
 
     dev = num("device_id")
     name = raw.get("name")
+    tz = raw.get("timezone")
+    tz = tz if isinstance(tz, str) and re.fullmatch(r"[A-Za-z0-9_+\-]+(/[A-Za-z0-9_+\-]+){0,2}", tz) else None
     return {
         "id": sid,
         "name": (name.strip()[:60] if isinstance(name, str) and name.strip() else f"Station {sid}"),
         "lat": num("lat", -90, 90), "lon": num("lon", -180, 180),
         "elev_m": num("elev_m", -500, 9000),
         "device_id": int(dev) if dev and dev == int(dev) and dev > 0 else None,
+        "timezone": tz,
     }
 
 
@@ -126,9 +130,10 @@ def peer_reading(ob: list, summary: dict, elev_m: Optional[float]) -> dict:
     }
 
 
-def comfort_score(r: dict, now_ts: float) -> tuple[Optional[int], list[str]]:
+def comfort_score(r: dict, now_ts: float, units: Optional[dict] = None) -> tuple[Optional[int], list[str]]:
     """A simple 0-100 'nicest weather right now' score. Starts at 100 and takes
     points off for what most people dislike. Returns (score, reasons)."""
+    U = units or {}
     feels = r.get("feels_f")
     if feels is None:
         feels = r.get("temp_f")
@@ -136,15 +141,15 @@ def comfort_score(r: dict, now_ts: float) -> tuple[Optional[int], list[str]]:
         return None, []
     hits: list[tuple[float, str]] = []
     if feels < 65:
-        hits.append((min(50, (65 - feels) * 2), f"cool ({round(feels)}° feels-like)" if feels >= 50 else f"cold ({round(feels)}° feels-like)"))
+        hits.append((min(50, (65 - feels) * 2), f"cool ({wx.show_temp(feels, U, False)} feels-like)" if feels >= 50 else f"cold ({wx.show_temp(feels, U, False)} feels-like)"))
     elif feels > 78:
-        hits.append((min(50, (feels - 78) * 2), f"hot ({round(feels)}° feels-like)"))
+        hits.append((min(50, (feels - 78) * 2), f"hot ({wx.show_temp(feels, U, False)} feels-like)"))
     dew = r.get("dew_f")
     if dew is not None and dew > 60:
-        hits.append((min(25, (dew - 60) * 1.5), f"humid ({round(dew)}° dew point)"))
+        hits.append((min(25, (dew - 60) * 1.5), f"humid ({wx.show_temp(dew, U, False)} dew point)"))
     wind, gust = r.get("wind_kt") or 0, r.get("gust_kt") or 0
     if wind > 10 or gust > 20:
-        hits.append((min(30, max(0, wind - 10) * 2 + max(0, gust - 20)), f"windy ({round(wind)} kt, gusts {round(gust)})"))
+        hits.append((min(30, max(0, wind - 10) * 2 + max(0, gust - 20)), f"windy ({wx.show_wind(wind, U)}, gusts {wx.show_wind(gust, U)})"))
     if (r.get("rain_rate_inhr") or 0) > 0 or (r.get("rain_last_hr_in") or 0) > 0:
         hits.append((25, "rain in the last hour"))
     elif (r.get("rain_today_in") or 0) > 0:
@@ -153,7 +158,7 @@ def comfort_score(r: dict, now_ts: float) -> tuple[Optional[int], list[str]]:
     recent = L.get("last_ts") and now_ts - L["last_ts"] < 3600
     dist = L.get("last_distance_sm")
     if recent and dist is not None and dist <= 10:
-        hits.append((30, f"lightning {round(dist)} SM away"))
+        hits.append((30, f"lightning {wx.show_dist(dist, U)} away"))
     elif (L.get("count_1h") or 0) > 0:
         hits.append((10, "lightning nearby"))
     if (r.get("uv") or 0) >= 8:

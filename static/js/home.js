@@ -1,9 +1,13 @@
-import { $, $$, api, fmt, cardinal, dayName, esc, connectStream, initTheme, initLive, renderAlerts, sunPosition, moonPosition, moonPhaseName, now } from "./common.js";
+import { $, $$, api, fmt, cv, unit, setUnits, cardinal, dayName, esc, connectStream, initTheme, initLive, renderAlerts, sunPosition, moonPosition, moonPhaseName, now } from "./common.js";
 import { icon } from "./icons.js";
 import { timeChart } from "./charts.js";
 import { WeatherMap } from "./map.js";
 
 const S = { current: null, rapid: null, forecast: null, places: [], airports: [], station: null, records: null, days: 7, hours: 24 };
+// Which station this page shows: "home" or an added station's number (?station=230220).
+const VIEW = new URLSearchParams(location.search).get("station") || "home";
+const PEER = VIEW !== "home";
+const q = (path) => (PEER ? `${path}${path.includes("?") ? "&" : "?"}station=${encodeURIComponent(VIEW)}` : path);
 let scene = null;
 let wmap = null;
 
@@ -12,7 +16,7 @@ function renderHero() {
   const c = S.current, f = S.forecast;
   $("#place-name").textContent = S.station?.name || "Home";
   if (!c) return;
-  $("#temp").innerHTML = `${fmt.n(c.temp_f, 0)}<sup>°F</sup>`;
+  $("#temp").innerHTML = `${fmt.n(cv.t(c.temp_f), 0)}<sup>${unit.t}</sup>`;
   const now = f?.now;
   let cond = now?.text || "--";
   if (c.rain_rate_inhr > 0) cond = `${c.rain_intensity} ${c.precip_type === "hail" ? "hail" : "rain"}`;
@@ -22,7 +26,7 @@ function renderHero() {
   const today = f?.daily?.[0];
   $("#hi").textContent = fmt.t(Math.max(c.high_today_f ?? -999, today?.high_f ?? -999) > -999 ? Math.max(c.high_today_f ?? -999, today?.high_f ?? -999) : null);
   $("#lo").textContent = fmt.t(today?.low_f ?? c.low_today_f);
-  $("#wind-short").textContent = c.wind_kt < 1 ? "Calm" : `${cardinal(c.wind_dir)} ${fmt.kt(c.wind_kt)} kt${c.gust_kt - c.wind_kt >= 5 ? `, gusts ${fmt.kt(c.gust_kt)}` : ""}`;
+  $("#wind-short").textContent = c.wind_kt < 1 ? "Calm" : `${cardinal(c.wind_dir)} ${fmt.kt(c.wind_kt)} ${unit.wind}${c.gust_kt - c.wind_kt >= 5 ? `, gusts ${fmt.kt(c.gust_kt)}` : ""}`;
   $("#obs-time").textContent = `· ${fmt.time(c.ts)}`;
   $("#plain").innerHTML = (f?.plain || []).map((l) => `<p>${esc(l)}</p>`).join("");
 }
@@ -38,14 +42,14 @@ function windDial(dir, kt, gust) {
     return `<text x="${80 + Math.sin(a) * 50}" y="${80 - Math.cos(a) * 50 + 4}" text-anchor="middle" font-size="11" font-weight="700" fill="var(--text-secondary)">${t}</text>`;
   }).join("");
   const d = Number.isFinite(dir) ? dir : 0;
-  return `<svg class="dial" viewBox="0 0 160 160" aria-label="Wind from ${cardinal(dir)} at ${fmt.kt(kt)} knots">
+  return `<svg class="dial" viewBox="0 0 160 160" aria-label="Wind from ${cardinal(dir)} at ${fmt.kt(kt)} ${unit.wind}">
     <circle cx="80" cy="80" r="74" fill="none" stroke="var(--border)"/>${ticks}${lbl}
     <g id="needle" style="transform-origin:80px 80px;transform:rotate(${d}deg);transition:transform 2.5s cubic-bezier(.3,.7,.3,1)">
       <path d="M80 12 L88 34 L80 29 L72 34 Z" fill="var(--series-1)"/>
       <line x1="80" y1="30" x2="80" y2="140" stroke="var(--series-1)" stroke-width="2" stroke-opacity=".35"/>
     </g>
     <text x="80" y="84" text-anchor="middle" font-size="26" font-weight="650" fill="var(--text-primary)" id="dial-kt">${fmt.kt(kt)}</text>
-    <text x="80" y="101" text-anchor="middle" font-size="11" fill="var(--text-secondary)">kt${Number.isFinite(gust) ? ` · G${fmt.kt(gust)}` : ""}</text>
+    <text x="80" y="101" text-anchor="middle" font-size="11" fill="var(--text-secondary)">${unit.wind}${Number.isFinite(gust) ? ` · G${fmt.kt(gust)}` : ""}</text>
   </svg>`;
 }
 
@@ -53,7 +57,7 @@ function uvLabel(uv) {
   if (!Number.isFinite(uv)) return "";
   return uv < 3 ? "Low" : uv < 6 ? "Moderate" : uv < 8 ? "High" : uv < 11 ? "Very high" : "Extreme";
 }
-function dewComfort(dp) {
+function dewComfort(dp) { // dp in °F
   if (!Number.isFinite(dp)) return "";
   return dp < 50 ? "Dry & comfortable" : dp < 60 ? "Comfortable" : dp < 65 ? "Getting sticky" : dp < 70 ? "Muggy" : "Oppressive";
 }
@@ -72,24 +76,24 @@ function renderTiles() {
   const rec = S.records || {};
   $("#tiles").innerHTML = `
     <div class="card tile"><h3>Wind</h3>${windDial(c.rapid?.wind_dir ?? c.wind_dir, c.rapid?.wind_kt ?? c.wind_kt, c.gust_kt)}
-      <div class="detail"><div><span>Now (3 s)</span><b id="wind-from">${cardinal(c.rapid?.wind_dir ?? c.wind_dir)} ${fmt.dir(c.rapid?.wind_dir ?? c.wind_dir)}</b></div>
-      <div><span>1-min avg</span><b>${cardinal(c.wind_dir)} ${fmt.dir(c.wind_dir)} · ${fmt.kt(c.wind_kt)} kt</b></div>
+      <div class="detail"><div><span>${PEER ? "Latest" : "Now (3 s)"}</span><b id="wind-from">${cardinal(c.rapid?.wind_dir ?? c.wind_dir)} ${fmt.dir(c.rapid?.wind_dir ?? c.wind_dir)}</b></div>
+      <div><span>1-min avg</span><b>${cardinal(c.wind_dir)} ${fmt.dir(c.wind_dir)} · ${fmt.kt(c.wind_kt)} ${unit.wind}</b></div>
       <div><span>${esc(c.beaufort_text)}</span><b>lull ${fmt.kt(c.wind_lull_kt)} · gust ${fmt.kt(c.gust_kt)}</b></div>
 </div></div>
     <div class="card tile"><h3>Feels like</h3><div class="value">${fmt.t(c.feels_f)}</div>
-      <div class="detail"><div><span>Actual</span><b>${fmt.n(c.temp_f, 1)}°F</b></div>
-      <div><span>Last hour</span><b class="${c.temp_trend_1h_f > 0.3 ? "trend-up" : c.temp_trend_1h_f < -0.3 ? "trend-down" : ""}">${fmt.signed(c.temp_trend_1h_f, 1)}°</b></div>
-      <div><span>Wet bulb</span><b>${fmt.n(c.wet_bulb_f, 0)}°</b></div></div></div>
+      <div class="detail"><div><span>Actual</span><b>${fmt.n(cv.t(c.temp_f), 1)}${unit.t}</b></div>
+      <div><span>Last hour</span><b class="${c.temp_trend_1h_f > 0.3 ? "trend-up" : c.temp_trend_1h_f < -0.3 ? "trend-down" : ""}">${fmt.dt(c.temp_trend_1h_f, 1)}</b></div>
+      <div><span>Wet bulb</span><b>${fmt.t(c.wet_bulb_f)}</b></div></div></div>
     <div class="card tile"><h3>Humidity</h3><div class="value">${fmt.n(c.rh, 0)}<small>%</small></div>
       <div class="detail"><div><span>Dew point</span><b>${fmt.t(c.dew_f)}</b></div><div><span>${dewComfort(c.dew_f)}</span><b></b></div></div></div>
-    <div class="card tile"><h3>Pressure</h3><div class="value">${fmt.inhg(c.slp_inhg)}<small>inHg</small></div>
-      <div class="detail"><div><span>${esc(tr.label || "")}</span><b class="${trendCls}">${fmt.signed(tr.d3h_inhg)} / 3h</b></div>
+    <div class="card tile"><h3>Pressure</h3><div class="value">${fmt.inhg(c.slp_inhg)}<small>${unit.p}</small></div>
+      <div class="detail"><div><span>${esc(tr.label || "")}</span><b class="${trendCls}">${fmt.dp(tr.d3h_inhg)} / 3h</b></div>
       <div><span>Station</span><b>${fmt.inhg(c.station_inhg)}</b></div></div></div>
-    <div class="card tile"><h3>Rain</h3><div class="value">${fmt.rain(c.rain_today_in)}<small>in today</small></div>
-      <div class="detail"><div><span>Rate</span><b>${c.rain_rate_inhr > 0 ? `${fmt.n(c.rain_rate_inhr, 2)} in/hr` : "Dry"}</b></div>
-      <div><span>Yesterday</span><b>${fmt.rain(c.rain_yesterday_in)} in</b></div>
+    <div class="card tile"><h3>Rain</h3><div class="value">${fmt.rain(c.rain_today_in)}<small>${unit.rain} today</small></div>
+      <div class="detail"><div><span>Rate</span><b>${c.rain_rate_inhr > 0 ? `${fmt.rain(c.rain_rate_inhr)} ${unit.rate}` : "Dry"}</b></div>
+      <div><span>Yesterday</span><b>${fmt.rain(c.rain_yesterday_in)} ${unit.rain}</b></div>
       <div><span>Month / year</span><b>${fmt.rain(rec.mtd_rain_in)} / ${fmt.rain(rec.ytd_rain_in)}</b></div></div></div>
-    <div class="card tile"><h3>Lightning</h3><div class="value">${strikeRecent ? `${fmt.n(L.last_distance_sm, 0)}<small>SM</small>` : "None"}</div>
+    <div class="card tile"><h3>Lightning</h3><div class="value">${strikeRecent ? `${fmt.dist(L.last_distance_sm)}<small>${unit.dist}</small>` : "None"}</div>
       <div class="detail"><div><span>Last strike</span><b>${L.last_ts ? fmt.ago(L.last_ts) : "--"}</b></div>
       <div><span>1 h / 3 h</span><b>${L.count_1h ?? 0} / ${L.count_3h ?? 0}</b></div></div></div>
     <div class="card tile"><h3>Sun &amp; UV</h3><div class="value">${fmt.n(c.uv, 0)}<small>UV ${uvLabel(c.uv)}</small></div>
@@ -135,7 +139,7 @@ function renderDays() {
       <div class="temps"><span>${fmt.t(d.high_f)}</span><span class="lo">${fmt.t(d.low_f)}</span></div>
       <div class="range"><span style="left:${l}%;width:${Math.max(4, w)}%"></span></div>
       <div class="pop">${(d.precip_prob ?? 0) >= 10 ? `💧 ${fmt.pct(d.precip_prob)}` : ""}</div>
-      <div class="wind">${d.wind_kt != null ? `${cardinal(d.wind_dir)} ${fmt.kt(d.wind_kt)}${d.gust_kt ? `–${fmt.kt(d.gust_kt)}` : ""} kt` : ""}</div>
+      <div class="wind">${d.wind_kt != null ? `${cardinal(d.wind_dir)} ${fmt.kt(d.wind_kt)}${d.gust_kt ? `–${fmt.kt(d.gust_kt)}` : ""} ${unit.wind}` : ""}</div>
     </div>`;
   }).join("");
   $("#fc-source").textContent = S.forecast.source === "tempest" ? "Tempest forecast (station-tuned), extended with Open-Meteo" : "Open-Meteo forecast";
@@ -176,7 +180,7 @@ function renderCities() {
     return `<div class="card city">
       <div><div class="name">${esc(p.name)}</div><div class="muted small">${esc(c.text || "")}</div>
         <div class="now">${fmt.t(c.temp_f)}</div>
-        <div class="small muted">Feels ${fmt.t(c.feels_f)} · ${c.wind_kt != null ? `${cardinal(c.wind_dir)} ${fmt.kt(c.wind_kt)} kt` : ""} · RH ${fmt.pct(c.rh)}</div></div>
+        <div class="small muted">Feels ${fmt.t(c.feels_f)} · ${c.wind_kt != null ? `${cardinal(c.wind_dir)} ${fmt.kt(c.wind_kt)} ${unit.wind}` : ""} · RH ${fmt.pct(c.rh)}</div></div>
       ${icon(c.icon, c.is_day !== 0, c.text)}
       <div class="mini">${next.map((d) => `<div><div class="faint">${dayName(d.date)}</div>${icon(d.icon, true, d.text)}<b>${fmt.t(d.high_f)}</b> <span class="muted">${fmt.t(d.low_f)}</span>${(d.precip_prob ?? 0) >= 20 ? `<div style="color:var(--rain)">${fmt.pct(d.precip_prob)}</div>` : ""}</div>`).join("")}</div>
     </div>`;
@@ -184,33 +188,36 @@ function renderCities() {
 }
 
 // ---------- history ----------
+const rainFmt = (v) => v.toFixed(unit.rain === "mm" ? 1 : 2);
+
 async function renderHistory() {
   const hours = S.hours;
-  const [hist, daily] = await Promise.all([api(`/api/history?hours=${hours}`), hours > 720 ? api(`/api/daily?days=${Math.ceil(hours / 24)}`) : null]);
+  const [hist, daily] = await Promise.all([api(q(`/api/history?hours=${hours}`)), hours > 720 ? api(q(`/api/daily?days=${Math.ceil(hours / 24)}`)) : null]);
   const pts = hist.points;
   const gap = hist.bucket_s * 4;
   const tfmt = hours > 48 ? (t) => new Date(t * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "numeric" }) : undefined;
   if (daily) {
     const T = (d) => new Date(d.date + "T12:00:00").getTime() / 1000;
     timeChart($("#ch-temp"), { series: [
-      { name: "High", color: "var(--series-2)", values: daily.map((d) => [T(d), d.high_f]) },
-      { name: "Low", color: "var(--series-1)", values: daily.map((d) => [T(d), d.low_f]) }], unit: "°F", tFormat: (t) => new Date(t * 1000).toLocaleDateString() });
-    timeChart($("#ch-rain"), { series: [{ name: "Daily rain", color: "var(--rain)", type: "bar", values: daily.map((d) => [T(d), d.rain_in]) }], zeroBased: true, yFormat: (v) => v.toFixed(2), unit: "in", tFormat: (t) => new Date(t * 1000).toLocaleDateString() });
+      { name: "High", color: "var(--series-2)", values: daily.map((d) => [T(d), cv.t(d.high_f)]) },
+      { name: "Low", color: "var(--series-1)", values: daily.map((d) => [T(d), cv.t(d.low_f)]) }], unit: unit.t, tFormat: (t) => new Date(t * 1000).toLocaleDateString() });
+    timeChart($("#ch-rain"), { series: [{ name: "Daily rain", color: "var(--rain)", type: "bar", values: daily.map((d) => [T(d), cv.rain(d.rain_in)]) }], zeroBased: true, yFormat: rainFmt, unit: unit.rain, tFormat: (t) => new Date(t * 1000).toLocaleDateString() });
   } else {
-    timeChart($("#ch-temp"), { gap, tFormat: tfmt, unit: "°F", series: [
-      { name: "Temperature", color: "var(--series-2)", values: pts.map((p) => [p.t, p.temp_f]) },
-      { name: "Dew point", color: "var(--series-1)", values: pts.map((p) => [p.t, p.dew_f]) }] });
+    timeChart($("#ch-temp"), { gap, tFormat: tfmt, unit: unit.t, series: [
+      { name: "Temperature", color: "var(--series-2)", values: pts.map((p) => [p.t, cv.t(p.temp_f)]) },
+      { name: "Dew point", color: "var(--series-1)", values: pts.map((p) => [p.t, cv.t(p.dew_f)]) }] });
     // Rain: bucket into hours (24 h) or days.
     const step = hours <= 24 ? 3600 : hours <= 168 ? 6 * 3600 : 86400;
     const m = new Map();
-    for (const p of pts) { const k = Math.floor(p.t / step) * step; m.set(k, (m.get(k) || 0) + (p.rain_in || 0)); }
-    timeChart($("#ch-rain"), { tFormat: tfmt, zeroBased: true, unit: "in", yFormat: (v) => v.toFixed(2), series: [{ name: step === 3600 ? "Hourly rain" : step === 86400 ? "Daily rain" : "6-hour rain", color: "var(--rain)", type: "bar", values: [...m.entries()].map(([k, v]) => [k + step / 2, v]) }] });
+    for (const p of pts) { const k = Math.floor(p.t / step) * step; m.set(k, (m.get(k) || 0) + (cv.rain(p.rain_in) || 0)); }
+    timeChart($("#ch-rain"), { tFormat: tfmt, zeroBased: true, unit: unit.rain, yFormat: rainFmt, series: [{ name: step === 3600 ? "Hourly rain" : step === 86400 ? "Daily rain" : "6-hour rain", color: "var(--rain)", type: "bar", values: [...m.entries()].map(([k, v]) => [k + step / 2, v]) }] });
   }
-  timeChart($("#ch-press"), { gap, tFormat: tfmt, unit: "inHg", yFormat: (v) => v.toFixed(2), series: [{ name: "SLP", color: "var(--series-3)", type: "area", values: pts.map((p) => [p.t, p.slp_inhg]) }] });
-  timeChart($("#ch-wind"), { gap, tFormat: tfmt, unit: "kt", zeroBased: true, series: [
-    { name: "Average", color: "var(--series-1)", type: "area", values: pts.map((p) => [p.t, p.wind_kt]) },
-    { name: "Gust", color: "var(--series-2)", width: 1.5, values: pts.map((p) => [p.t, p.gust_kt]) }] });
-  $("#hist-sub").textContent = pts.length ? `${pts.length} points · ${Math.round(hist.bucket_s / 60)}-min averages` : "Collecting data…";
+  timeChart($("#ch-press"), { gap, tFormat: tfmt, unit: unit.p, yFormat: (v) => v.toFixed(unit.p === "inHg" ? 2 : 0), series: [{ name: "SLP", color: "var(--series-3)", type: "area", values: pts.map((p) => [p.t, cv.p(p.slp_inhg)]) }] });
+  timeChart($("#ch-wind"), { gap, tFormat: tfmt, unit: unit.wind, zeroBased: true, series: [
+    { name: "Average", color: "var(--series-1)", type: "area", values: pts.map((p) => [p.t, cv.wind(p.wind_kt)]) },
+    { name: "Gust", color: "var(--series-2)", width: 1.5, values: pts.map((p) => [p.t, cv.wind(p.gust_kt)]) }] });
+  const since = PEER && S.peer?.history_since ? ` · this station's history starts ${new Date(S.peer.history_since * 1000).toLocaleDateString()} (when it was added)` : "";
+  $("#hist-sub").textContent = (pts.length ? `${pts.length} points · ${Math.round(hist.bucket_s / 60)}-min averages` : "Collecting data…") + since;
 }
 
 function renderRecords() {
@@ -218,24 +225,38 @@ function renderRecords() {
   if (!r || !r.days) { $("#records").innerHTML = `<div class="card muted">Records appear after the first full day of data.</div>`; return; }
   const item = (label, v, fn) => v ? `<div class="card record"><h3>${label}</h3><div class="rv">${fn(v.value)}</div><div class="rd">${new Date(v.date + "T12:00:00").toLocaleDateString([], { year: "numeric", month: "short", day: "numeric" })}</div></div>` : "";
   $("#records").innerHTML = [
-    item("Highest temp", r.high_f, (v) => `${fmt.n(v, 1)}°F`),
-    item("Lowest temp", r.low_f, (v) => `${fmt.n(v, 1)}°F`),
-    item("Peak gust", r.gust_kt, (v) => `${fmt.n(v, 0)} kt`),
-    item("Wettest day", r.rain_day_in, (v) => `${fmt.rain(v)} in`),
+    item("Highest temp", r.high_f, (v) => `${fmt.n(cv.t(v), 1)}${unit.t}`),
+    item("Lowest temp", r.low_f, (v) => `${fmt.n(cv.t(v), 1)}${unit.t}`),
+    item("Peak gust", r.gust_kt, (v) => `${fmt.kt(v)} ${unit.wind}`),
+    item("Wettest day", r.rain_day_in, (v) => `${fmt.rain(v)} ${unit.rain}`),
     item("Most lightning", r.strikes_day, (v) => `${v} strikes`),
-    item("Highest pressure", r.pressure_high_inhg, (v) => `${fmt.inhg(v)} inHg`),
-    item("Lowest pressure", r.pressure_low_inhg, (v) => `${fmt.inhg(v)} inHg`),
+    item("Highest pressure", r.pressure_high_inhg, (v) => `${fmt.inhg(v)} ${unit.p}`),
+    item("Lowest pressure", r.pressure_low_inhg, (v) => `${fmt.inhg(v)} ${unit.p}`),
   ].join("");
   $("#rec-sub").textContent = `${r.days} days of history since ${new Date(r.since + "T12:00:00").toLocaleDateString()}`;
   const otd = (r.on_this_day || []).filter((d) => d.date.slice(0, 4) !== String(new Date().getFullYear()));
   $("#onthisday-card").hidden = !otd.length;
-  $("#onthisday").innerHTML = otd.map((d) => `<div>${d.date.slice(0, 4)}: high ${fmt.t(d.high_f)}, low ${fmt.t(d.low_f)}, rain ${fmt.rain(d.rain_in)} in, peak gust ${fmt.kt(d.gust_kt)} kt</div>`).join("");
+  $("#onthisday").innerHTML = otd.map((d) => `<div>${d.date.slice(0, 4)}: high ${fmt.t(d.high_f)}, low ${fmt.t(d.low_f)}, rain ${fmt.rain(d.rain_in)} ${unit.rain}, peak gust ${fmt.kt(d.gust_kt)} ${unit.wind}</div>`).join("");
+}
+
+function renderStationPicker(list) {
+  const sel = $("#station-pick");
+  if (!sel) return;
+  sel.hidden = list.length < 2;
+  $("#place-name").hidden = !sel.hidden; // the picker shows the name itself
+  sel.innerHTML = list.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}${s.id === "home" ? " (yours)" : ""}</option>`).join("");
+  sel.value = VIEW;
+  sel.onchange = () => { location.search = sel.value === "home" ? "" : `?station=${encodeURIComponent(sel.value)}`; };
 }
 
 function renderFooter(status) {
   const st = status || {};
-  const src = st.demo ? "Demo (simulated station)" : `Tempest station ${st.station?.station_id ?? ""} · live via ${st.websocket === "connected" ? "WebSocket" : st.udp === "receiving" ? "LAN UDP" : "REST polling"}`;
-  $("#footer").innerHTML = `${esc(src)} · REST ${st.rest_calls_last_min ?? 0}/${st.rest_budget_per_min ?? 90} calls this minute · ${(st.history_rows || 0).toLocaleString()} observations stored · Forecast: Tempest + Open-Meteo · Aviation: aviationweather.gov · Alerts: NWS`;
+  const src = st.demo ? "Demo (simulated station)"
+    : PEER ? `Tempest station ${S.station?.station_id ?? ""} (added station) · live via WebSocket · Forecast: Open-Meteo at its location`
+    : `Tempest station ${st.station?.station_id ?? ""} · live via ${st.websocket === "connected" ? "WebSocket" : st.udp === "receiving" ? "LAN UDP" : "REST polling"}`;
+  $("#footer").innerHTML = PEER
+    ? `${esc(src)} · ${(S.peer?.history_rows || 0).toLocaleString()} observations stored for this station`
+    : `${esc(src)} · REST ${st.rest_calls_last_min ?? 0}/${st.rest_budget_per_min ?? 90} calls this minute · ${(st.history_rows || 0).toLocaleString()} observations stored · Forecast: Tempest + Open-Meteo · Aviation: aviationweather.gov · Alerts: NWS`;
   $("#demo").hidden = !st.demo;
 }
 
@@ -277,24 +298,29 @@ async function pushScene() {
   const r = S.rapid || c.rapid;
   scene.setWind((r?.wind_kt ?? c.wind_kt ?? 0) / 1.943844, r?.wind_dir ?? c.wind_dir);
   $("#legend3d").innerHTML = `Looking south · sun ${Math.round(sun.elevation)}° el, ${Math.round(sun.azimuth)}° az<br>` +
-    `Clouds ~${Math.round(state.cloud * 100)}%${measured != null ? " (from your solar sensor)" : " (model)"} · base ~${fmt.ft(c.cloud_base_ft)} ft AGL<br>` +
-    `Windsock follows the live 3-second wind (full at 15 kt)`;
+    `Clouds ~${Math.round(state.cloud * 100)}%${measured != null ? " (from your solar sensor)" : " (model)"} · base ~${fmt.ft(c.cloud_base_ft)} ${unit.alt} AGL<br>` +
+    (PEER ? `Windsock follows the 1-minute wind` : `Windsock follows the live 3-second wind (full at ${fmt.kt(15)} ${unit.wind})`);
 }
 
 // ---------- boot ----------
 async function boot() {
-  const b = await api("/api/bootstrap");
-  Object.assign(S, { current: b.current, rapid: b.rapid, forecast: b.forecast, places: b.places, airports: b.airports, station: b.station, records: b.records });
-  $("#brand-name").textContent = b.station.name || "Weather";
+  let b;
+  try { b = await api(q("/api/bootstrap")); }
+  catch (e) { if (PEER && e.status === 404) { location.replace("/"); return; } throw e; } // station removed: back to home
+  if (PEER && b.view === "home") { location.replace("/"); return; } // that's your own station
+  setUnits(b.units);
+  Object.assign(S, { current: b.current, rapid: b.rapid, forecast: b.forecast, places: b.places, airports: b.airports, station: b.station, records: b.records, peer: b.peer });
+  $("#brand-name").textContent = b.status.station?.name || "Weather";
+  renderStationPicker(b.stations || []);
   initTheme(b.station);
   initLive(() => S.current?.ts);
-  renderAlerts(b.alerts);
+  renderAlerts(PEER ? [] : b.alerts);
   renderHero(); renderTiles(); renderDays(); renderHourly(); renderCities(); renderRecords(); renderFooter(b.status);
   renderHistory().catch(console.error);
   initScene();
-  wmap = new WeatherMap($("#map"), b.station);
+  wmap = new WeatherMap($("#map"), b.station, b.status.map_base, VIEW);
   wmap.drawPlaces(b.places, b.airports);
-  wmap.drawAlerts(b.alerts);
+  if (!PEER) wmap.drawAlerts(b.alerts);
 
   $$("[data-days]").forEach((btn) => btn.addEventListener("click", () => {
     S.days = +btn.dataset.days;
@@ -315,16 +341,30 @@ async function boot() {
     else wmap.setLayer(k, on);
   }));
 
-  connectStream({
+  const refreshPeer = async () => {
+    try {
+      const v = await api(q("/api/station-view"));
+      Object.assign(S, { current: v.current, forecast: v.forecast, station: v.station, peer: v });
+      renderHero(); renderTiles(); renderDays(); renderHourly(); pushScene();
+    } catch { /* offline, or the station was removed */ }
+  };
+  const common = {
+    places: (p) => { S.places = p; renderCities(); wmap?.drawPlaces(p, S.airports); },
+    airports: (a) => { S.airports = a; wmap?.drawPlaces(S.places, a); },
+  };
+  connectStream(PEER ? {
+    ...common,
+    station: (e) => { if (String(e.id) === VIEW) refreshPeer(); },
+    current: () => {}, alerts: () => {}, // home's minute-by-minute events keep the stream watchdog happy
+  } : {
+    ...common,
     current: (c) => { S.current = c; renderHero(); renderTiles(); pushScene(); },
     wind: (r) => { S.rapid = r; updateWindLive(r); scene?.setWind(r.wind_kt / 1.943844, r.wind_dir); },
     strike: (s) => { scene?.strike(s.distance_sm); wmap?.pulseStrike(s.distance_sm); },
     forecast: (f) => { S.forecast = f; renderDays(); renderHourly(); renderHero(); },
-    places: (p) => { S.places = p; renderCities(); wmap?.drawPlaces(p, S.airports); },
-    airports: (a) => { S.airports = a; wmap?.drawPlaces(S.places, a); },
     alerts: (a) => { renderAlerts(a); wmap?.drawAlerts(a); },
   });
-  setInterval(async () => { try { const b2 = await api("/api/bootstrap"); S.records = b2.records; S.forecast = b2.forecast; renderRecords(); renderFooter(b2.status); renderDays(); } catch { /* offline */ } }, 5 * 60 * 1000);
+  setInterval(async () => { try { const b2 = await api(q("/api/bootstrap")); S.records = b2.records; S.forecast = b2.forecast; renderRecords(); renderFooter(b2.status); renderDays(); } catch { /* offline */ } }, 5 * 60 * 1000);
   setInterval(() => renderHistory().catch(() => {}), 5 * 60 * 1000);
   let resizeT;
   window.addEventListener("resize", () => { clearTimeout(resizeT); resizeT = setTimeout(() => renderHistory().catch(() => {}), 300); });

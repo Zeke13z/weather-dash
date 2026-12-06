@@ -6,6 +6,7 @@ or pass it to the container with `-e TEMPEST_TOKEN=...`.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -52,6 +53,30 @@ def _int(name: str, default: int) -> int:
 def _bool(name: str, default: bool) -> bool:
     val = _env(name, "1" if default else "0").lower()
     return val in ("1", "true", "yes", "on")
+
+
+UNIT_CHOICES = {
+    "units_temp": ["F", "C"],
+    "units_wind": ["kt", "mph", "km/h", "m/s"],
+    "units_pressure": ["inHg", "hPa", "mmHg"],
+    "units_rain": ["in", "mm"],
+    "units_distance": ["SM", "mi", "km", "NM"],
+    "units_altitude": ["ft", "m"],
+    "map_base": ["auto", "osm", "satellite", "topo", "esri-gray", "esri-dark"],
+}
+
+
+def _choice(name: str, default: str, choices: list[str]) -> str:
+    v = _env(name, default).strip()
+    for c in choices:
+        if v.lower() == c.lower():
+            return c
+    return default
+
+
+def _metar_ident(v: str) -> str:
+    v = (v or "").strip().upper()
+    return v if re.fullmatch(r"[A-Z0-9]{4}", v) else "TMPS"
 
 
 @dataclass
@@ -132,6 +157,8 @@ class Settings:
         {"id": int(x)} for x in _env("TEMPEST_STATIONS").replace(";", ",").split(",") if x.strip().isdigit()][:8])
     airports: list[str] = field(default_factory=lambda: [
         a.strip().upper() for a in _env("AIRPORTS", "KF46,KDAL,KDFW").split(",") if a.strip()])
+    # Identifier printed in the Station METAR (a made-up one: the station isn't an airport).
+    metar_ident: str = field(default_factory=lambda: _metar_ident(_env("METAR_IDENT", "TMPS")))
     mag_declination: float = field(default_factory=lambda: _float("MAG_DECLINATION", 2.7))
 
     # Fallback location (used in demo mode or if the station has no coordinates).
@@ -153,6 +180,20 @@ class Settings:
 
     db_path: str = field(default_factory=lambda: _env("DB_PATH", "data/weather.db"))
     port: int = field(default_factory=lambda: _int("PORT", 8080))
+
+    # Display units (every page). Data is stored in SI; the browser converts.
+    units_temp: str = field(default_factory=lambda: _choice("UNITS_TEMP", "F", UNIT_CHOICES["units_temp"]))
+    units_wind: str = field(default_factory=lambda: _choice("UNITS_WIND", "kt", UNIT_CHOICES["units_wind"]))
+    units_pressure: str = field(default_factory=lambda: _choice("UNITS_PRESSURE", "inHg", UNIT_CHOICES["units_pressure"]))
+    units_rain: str = field(default_factory=lambda: _choice("UNITS_RAIN", "in", UNIT_CHOICES["units_rain"]))
+    units_distance: str = field(default_factory=lambda: _choice("UNITS_DISTANCE", "SM", UNIT_CHOICES["units_distance"]))
+    units_altitude: str = field(default_factory=lambda: _choice("UNITS_ALTITUDE", "ft", UNIT_CHOICES["units_altitude"]))
+
+    map_base: str = field(default_factory=lambda: _choice("MAP_BASE", "auto", UNIT_CHOICES["map_base"]))
+
+    def units(self) -> dict:
+        return {"temp": self.units_temp, "wind": self.units_wind, "pressure": self.units_pressure,
+                "rain": self.units_rain, "distance": self.units_distance, "altitude": self.units_altitude}
 
     @property
     def is_demo(self) -> bool:

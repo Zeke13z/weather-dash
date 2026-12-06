@@ -246,3 +246,26 @@ def rain_intensity(in_per_hr: float) -> str:
     if in_per_hr < 2.0:
         return "Heavy"
     return "Violent"
+
+
+# ---- display units (text written by the server, e.g. alerts and the summary) ----
+_WIND = {"kt": 1.0, "mph": 1.150779, "km/h": 1.852, "m/s": 0.514444}
+_DIST = {"SM": 1.0, "mi": 1.0, "km": 1.609344, "NM": 0.868976}
+
+
+def show_temp(f: float, units: dict, unit_sign: bool = True) -> str:
+    """72.4 (°F) -> '72°F' or '22°C' depending on the chosen unit."""
+    c = units.get("temp") == "C"
+    v = (f - 32) * 5 / 9 if c else f
+    return f"{round(v)}°{('C' if c else 'F') if unit_sign else ''}"
+
+
+def show_wind(kt: float, units: dict) -> str:
+    u = units.get("wind", "kt")
+    v = kt * _WIND.get(u, 1.0)
+    return f"{v:.1f} {u}" if u == "m/s" else f"{round(v)} {u}"
+
+
+def show_dist(sm: float, units: dict) -> str:
+    u = units.get("distance", "SM")
+    return f"{sm * _DIST.get(u, 1.0):.0f} {u}"
