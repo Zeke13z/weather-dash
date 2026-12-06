@@ -146,7 +146,7 @@ def _blocks_prompt(outlook: bool, notes: bool, today_n: Any = 2, days_n: Any = 3
         topics = ", ".join(f'"{k}" ({v})' for k, v in HISTORY_TOPICS.items())
         keys.append(f'"history": an object with one note ({_count(history_n, 3, 30)}) for each of these history '
                     f"charts: {topics}. Read the trend in the station's own history (the last "
-                    f"{HISTORY_DAYS} days in last_{HISTORY_DAYS}_days and the last 24 hours in 3-hour blocks): rising, "
+                    f"{HISTORY_DAYS} full days plus today so far in last_{HISTORY_DAYS}_days, where a partial day isn't a real trend and the last 24 hours in 3-hour blocks): rising, "
                     "falling, steady or cycling, and by how much. Then explain what that trend means as it carries "
                     "into the forecast for today, the next 3 days and the coming week (next_days), and whether the "
                     "forecast agrees with it. For example: a dew point climbing for days means moisture return, "
@@ -197,23 +197,23 @@ def parse_answer(raw: str, want_json: bool = False) -> dict:
     if not isinstance(data, dict):
         if raw.startswith("{") or raw.startswith("```") or (want_json and start >= 0):
             m = re.search(r'"insight"\s*:\s*("(?:[^"\\]|\\.)*")', raw)
-            text = _soft(json.loads(m.group(1)), 900) if m else None
+            text = _soft(json.loads(m.group(1)), 2000) if m else None
             if text:
                 return {"text": text}  # salvage the main text from a cut-off answer
             raise InsightError("couldn't read the model's answer")
         return {"text": _clean(raw)}
     out: dict[str, Any] = {}
     for k in ("today", "next_3_days"):
-        v = _soft(data.get(k), 600)
+        v = _soft(data.get(k), 1600)
         if v:
             out[k] = v
     notes = data.get("notes")
     if isinstance(notes, dict):
-        out["notes"] = {k: t for k, t in ((k, _soft(v, 400)) for k, v in notes.items() if k in NOTE_TOPICS) if t}
+        out["notes"] = {k: t for k, t in ((k, _soft(v, 900)) for k, v in notes.items() if k in NOTE_TOPICS) if t}
     hist = data.get("history")
     if isinstance(hist, dict):
-        out["history"] = {k: t for k, t in ((k, _soft(v, 700)) for k, v in hist.items() if k in HISTORY_TOPICS) if t}
-    text = _soft(data.get("insight"), 900)
+        out["history"] = {k: t for k, t in ((k, _soft(v, 1400)) for k, v in hist.items() if k in HISTORY_TOPICS) if t}
+    text = _soft(data.get("insight"), 2000)
     if not text:
         if not out:
             raise InsightError("the model sent back an empty answer")
@@ -431,9 +431,13 @@ def build_facts(*, name: str, cur: Optional[dict], fc: dict, model_now: Optional
         start = (datetime.fromtimestamp(ts, tz) - timedelta(days=history_days)).strftime("%Y-%m-%d")
         today_s = datetime.fromtimestamp(ts, tz).strftime("%Y-%m-%d")
         past = []
-        for d in db.daily(start_date=start):
+        rows = db.daily(start_date=start)
+        counts = sorted((d.get("n") or 0) for d in rows if d["local_date"] != today_s)
+        full = counts[len(counts) // 2] if counts else 0  # a typical day's number of readings
+        for d in rows:
             past.append({k: v for k, v in {
-                "date": d["local_date"] + (" (so far)" if d["local_date"] == today_s else ""),
+                "date": d["local_date"] + (" (today so far)" if d["local_date"] == today_s
+                                           else " (partial day: readings missing)" if (d.get("n") or 0) < 0.6 * full else ""),
                 "high": f.t(wx.c_to_f(d["tmax"])), "low": f.t(wx.c_to_f(d["tmin"])),
                 "dew_point_low": f.t(wx.c_to_f(d["dmin"])), "dew_point_high": f.t(wx.c_to_f(d["dmax"])),
                 "sea_level_pressure_low": f.p(wx.mb_to_inhg(d["pmin"])),
