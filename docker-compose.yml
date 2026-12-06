@@ -16,4 +16,4 @@ services:
       - DB_PATH=/data/weather.db
     volumes:
       # On Unraid this is usually /mnt/user/appdata/weather-dash
-      - ${DATA_DIR:-./data}:/data
+      - ${DATA_DIR:-/mnt/user/appdata/weather-dash}:/data
