@@ -245,14 +245,15 @@ The full list with comments is in `.env.example`. The real token is also stored 
 
 ## 7. Running and deploying
 
-**On Unraid (the normal way):**
-1. `cd /mnt/user/appdata && git clone https://github.com/Zeke13z/weather-dash.git weather-dash-src`
-2. `cd weather-dash-src && cp .env.example .env`, then put the token in `.env`.
-3. Add the line `DATA_DIR=/mnt/user/appdata/weather-dash` to `.env`.
-4. `docker compose up -d --build`
-5. Open `http://<server-ip>:8080`.
+**On Unraid (the normal way).** Stock Unraid has no `docker compose`, so we use plain `docker` through `update.sh`. Zeke's server runs it this way (set up 2026-12-06).
+1. `cd /mnt/user/appdata && git clone https://github.com/Zeke13z/weather-dash.git weather-dash-src` (the repo is public, so no login is needed).
+2. `cd weather-dash-src && cp .env.example .env`, then put the token in `.env`. If port 8080 is taken, add `PORT=8765` (or another free port).
+3. `./update.sh` builds the image and starts the `weather-dash` container with host networking, the `.env` settings, and `/mnt/user/appdata/weather-dash` as `/data` (change it with `DATA_DIR=` in `.env`).
+4. Open `http://<server-ip>:<PORT>`. Zeke's is `http://192.168.50.125:8765`.
 
-**To update:** `git pull && docker compose up -d --build`
+**To update:** `cd /mnt/user/appdata/weather-dash-src && ./update.sh` (it runs `git pull` first).
+
+**With Docker Compose** (if installed): `docker compose up -d --build` does the same thing using `docker-compose.yml`.
 
 **Other options:**
 - **Prebuilt image:** GitHub builds `ghcr.io/zeke13z/weather-dash:latest` on every push to `main` (`.github/workflows/docker.yml`). The Unraid template is `unraid/weather-dash.xml`.
@@ -339,6 +340,10 @@ Ideas that fit this project. Agents: add new ones here, and suggest them to Zeke
 ## 12. Change log
 
 Newest first. **Add an entry for every push to `main`** (see the rules below).
+
+### 2026-12-06 · First real deploy on Unraid
+- Added `update.sh`: pull, rebuild and restart with plain `docker` (Unraid has no Compose). Deploy docs now use it.
+- Wind tile: the big dial and "Now (3 s)" follow the live 3-second wind, and a separate "1-min avg" row matches the headline. Before, the headline (1-minute average) and the tile (3-second wind) could show opposite directions in light air with no labels saying why.
 
 ### 2026-11-30 · Settings page and guide rules
 - Added the ⚙ **Settings page** (`/settings`): edit the station name, places (with city search), airports, alerts, refresh rates and feeds in the browser. Edits are saved to `settings.json` and survive restarts. Optional `SETTINGS_PASSWORD`.
