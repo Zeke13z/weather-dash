@@ -66,6 +66,7 @@ UNIT_CHOICES = {
     "ai_provider": ["claude-first", "gemini-first", "claude", "gemini"],
     "ai_level": ["100", "100-200", "200", "pro"],
     "ai_sentences": ["1", "2", "3"],
+    "ai_limit_preset": ["custom", "gemini-free", "claude-5", "claude-15", "frugal", "none"],
 }
 
 
@@ -206,6 +207,13 @@ class Settings:
     ai_level: str = field(default_factory=lambda: _choice("AI_LEVEL", "100-200", UNIT_CHOICES["ai_level"]))
     ai_sentences: str = field(default_factory=lambda: _choice("AI_SENTENCES", "3", UNIT_CHOICES["ai_sentences"]))
     ai_refresh_minutes: int = field(default_factory=lambda: min(360, max(30, _int("AI_REFRESH_MINUTES", 60))))
+    # Limits (Settings > AI limits). 0 = no limit.
+    ai_limit_preset: str = field(default_factory=lambda: _choice("AI_LIMIT_PRESET", "custom", UNIT_CHOICES["ai_limit_preset"]))
+    ai_gemini_daily_max: int = field(default_factory=lambda: min(10000, max(0, _int("AI_GEMINI_DAILY_MAX", 0))))
+    ai_claude_daily_max: int = field(default_factory=lambda: min(10000, max(0, _int("AI_CLAUDE_DAILY_MAX", 0))))
+    ai_claude_monthly_usd: float = field(default_factory=lambda: min(1000.0, max(0.0, _float("AI_CLAUDE_MONTHLY_USD", 0))))
+    ai_early_max: int = field(default_factory=lambda: min(24, max(0, _int("AI_EARLY_MAX", 8))))
+    ai_peers: bool = field(default_factory=lambda: _bool("AI_PEERS", True))
     ai_claude_model: str = field(default_factory=lambda: _model_id(_env("AI_CLAUDE_MODEL"), "claude-opus-5-5"))
     ai_gemini_model: str = field(default_factory=lambda: _model_id(_env("AI_GEMINI_MODEL"), "gemini-flash-latest"))
     anthropic_api_key: str = field(default_factory=lambda: _env("ANTHROPIC_API_KEY"))

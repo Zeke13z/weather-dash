@@ -228,6 +228,14 @@ async def ai_models(refresh: bool = False):
     return svc.insights.model_lists()
 
 
+@app.get("/api/ai-usage")
+async def ai_usage():
+    """AI insights used today / this month per provider, the limits, and any pause (quota used up)."""
+    return {**svc.insights.usage.summary(),
+            "limits": {"gemini_daily": settings.ai_gemini_daily_max, "claude_daily": settings.ai_claude_daily_max,
+                       "claude_monthly_usd": settings.ai_claude_monthly_usd}}
+
+
 @app.get("/api/wind-trace")
 async def wind_trace(minutes: int = Query(3, ge=1, le=5), station: str = STATION_Q):
     """Recent wind samples (kt, direction from) for the Wind trace on the home page."""

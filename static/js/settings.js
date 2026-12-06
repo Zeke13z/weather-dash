@@ -36,7 +36,31 @@ function current(f) { return f.key in draft ? (draft[f.key] === null ? f.default
 function setDraft(f, value) {
   if (same(value, f.value)) delete draft[f.key];
   else draft[f.key] = value;
+  if (f.key === "ai_limit_preset") applyPreset(value);
+  else if (presetKeys().includes(f.key)) markCustom();
   updateBar();
+}
+
+// AI limits: a preset fills in the limit fields; changing one of them by hand makes it "Custom".
+const presetField = () => fields.find((x) => x.key === "ai_limit_preset");
+const presetKeys = () => Object.keys(Object.values(presetField()?.presets || {})[0] || {});
+function applyPreset(name) {
+  const vals = presetField()?.presets?.[name];
+  if (!vals) return;
+  for (const [k, v] of Object.entries(vals)) {
+    const f = fields.find((x) => x.key === k);
+    if (!f) continue;
+    if (same(v, f.value)) delete draft[k]; else draft[k] = v;
+    delete badInputs[k];
+  }
+  render();
+}
+function markCustom() {
+  const pf = presetField();
+  if (!pf || (pf.key in draft ? draft[pf.key] : pf.value) === "custom") return;
+  if (pf.value === "custom") delete draft[pf.key]; else draft[pf.key] = "custom";
+  const el = $(`#f-${pf.key}`);
+  if (el) el.value = "custom";
 }
 
 function updateBar() {
@@ -117,6 +141,23 @@ function render() {
   wire();
   wireModelRefresh(document);
   showInsightStatus();
+  showUsage();
+}
+
+// Under "Limits preset": what's been used today and this month, and any pause.
+async function showUsage() {
+  const row = $('[data-key="ai_limit_preset"] .s-label');
+  if (!row) return;
+  let u;
+  try { u = await api("/api/ai-usage"); } catch { return; }
+  $("#ai-usage")?.remove();
+  const t = (ts) => new Date(ts * 1000).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
+  const parts = [
+    `Today: Gemini ${u.gemini.calls_today}${u.limits.gemini_daily ? ` of ${u.limits.gemini_daily}` : ""}, Claude ${u.claude.calls_today}${u.limits.claude_daily ? ` of ${u.limits.claude_daily}` : ""} insights.`,
+    `Claude this month: about $${u.claude.cost_month.toFixed(2)}${u.limits.claude_monthly_usd ? ` of $${u.limits.claude_monthly_usd}` : ""} (${u.claude.calls_month} insights).`,
+  ];
+  for (const p of ["gemini", "claude"]) if (u[p].paused_until) parts.push(`${p === "gemini" ? "Gemini" : "Claude"} paused until ${t(u[p].paused_until)}: ${u[p].paused_why}.`);
+  row.insertAdjacentHTML("beforeend", `<div id="ai-usage" class="small" style="margin-top:4px">${parts.map(esc).join("<br>")}</div>`);
 }
 
 let aiPoll;
@@ -146,6 +187,7 @@ async function showInsightStatus() {
   const msg = st.status === "off" ? "Hidden, and no AI calls are made." : st.status === "no-key" ? "Not running: no API key saved yet."
     : st.busy ? "Asking the AI now…"
     : st.status === "offline" ? "Waiting: the station has no recent readings."
+    : st.status === "limited" ? `Paused: ${st.limited}.`
     : st.status === "pending" ? "Getting the first insight…"
     : st.error && !st.stale ? `Last try failed: ${st.error}`
     : `Working. Last insight ${new Date(st.ts * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} from ${st.model || st.provider}${st.stale ? ` (latest refresh failed: ${st.error})` : ""}.`;

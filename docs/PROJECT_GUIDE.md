@@ -139,6 +139,7 @@ API endpoints (all in `main.py`; all return JSON):
 | `/api/compare` | Your station and each added station, with comfort scores |
 | `/api/station-metar?station=home&window=10` | A METAR-style report built from a station's own readings. `station` is `home` or an added station's number; `window` is 10 or 60 minutes. |
 | `/api/ai-models?refresh=false` | Claude and Gemini models the saved keys can use, live from each provider (cached a day; `refresh=true` re-checks) |
+| `/api/ai-usage` | AI insights used today and this month per provider, Claude's estimated cost, the limits, and any pause |
 | `/api/insight?station=home` | The AI insight for a station: `status` (`ok`, `pending`, `no-key`, `off`, `error`), `text`, `provider`, `model`, `ts`, `stale`, `error`. Starts a background refresh when one is due. |
 | `/api/stream` | The live push stream. Event names: `current`, `wind`, `strike`, `precip_start`, `forecast`, `alerts`, `places`, `airports`, `compare`, `station` (an added station got a new reading), `display` (units or map changed: open pages reload), `insight` (a new AI insight; `station` is `*` after a settings change) |
 | `/healthz` | Docker health check |
@@ -280,7 +281,18 @@ A "Forecaster's take" card under the 3D sky: a short explanation from an AI play
 - **Claude model / Gemini model:** dropdowns filled **live** from each provider with the saved key (`/api/ai-models`), so new models appear and retired ones drop off. The list is re-checked once a day and by the "Check for new models" link. If the saved model has been retired, the page says so and the app uses the newest model of the same family (Opus → newest Opus, Flash → newest Flash) until you pick one. Without a key, a built-in list is shown (see rule 8 at the end of this guide).
 - **Explanation level:** like a college course: Intro (100-level), Intro to sophomore (100-200, the default), Sophomore (200-level), or Pilot / meteorologist.
 - **Length:** 1 sentence, up to 2, or 1 to 3 (default).
-- **Insight refresh:** default 60 minutes, 30–360.
+
+**Limits (⚙ Settings → AI limits):**
+- **Limits preset:** picking one fills in the fields below; changing any of them makes it "Custom".
+  - *Gemini free tier:* at most 18 Gemini insights a day, a refresh every 90 minutes, 2 early refreshes, and no insights for added stations. That's 16 + 2 = 18 a day, under the free tier's limit of about 20 requests a day per model.
+  - *Claude, about $5 a month* / *about $15 a month:* a monthly budget.
+  - *Frugal:* 8 a day per provider, a refresh every 3 hours, $2 a month.
+  - *No extra limits.*
+- **Fields:** insight refresh (30–360 min), early refreshes per day (0–24), insights for added stations (on/off), Gemini most per day, Claude most per day, and Claude monthly budget in US$ (0 = no limit).
+- **Counting:** `Usage` in `insights.py` counts calls per day and Claude's estimated spend per month (tokens × the list prices in `CLAUDE_PRICES`; unknown models are priced high). The counts live in the history database (`meta` key `ai_usage`), so a restart doesn't reset them. Gemini's day ends at midnight Pacific, when Google resets its quota. Claude's day ends at the station's midnight, and its month starts on the 1st (UTC).
+- **Provider limits:** when Google answers "quota used up" (HTTP 429 with a per-day quota) the app pauses Gemini until midnight Pacific; a per-minute limit pauses it for the retry delay. Anthropic's rate limit pauses Claude for 2 minutes, and its spend limit until the 1st. While one provider is paused or over its limit, the other one is used. If neither can be used, the card says why.
+- **Facts behind the presets (checked 2026-12-06):** Google no longer lists free-tier numbers on its rate-limits page; they're only shown in AI Studio. Limits are per Google Cloud project and per model, and daily quotas reset at midnight Pacific. Since a December 2025 cut, users report about 20 requests a day for Flash models. Anthropic has no free tier. Its lowest regular tier (Start) has a $500 monthly cap and thousands of requests a minute, far above what this app uses, so for Claude, cost is the only real limit.
+- `/api/ai-usage` shows today's and this month's counts, the limits, and any pause. The Settings page shows them under "Limits preset".
 
 **How keys are kept:** they are the one exception to "no secrets on the Settings page." The fields are write-only: saved in `secrets.json` next to `settings.json` (owner read/write only, never in `settings.json`), never sent back to the browser (the page only sees "saved, ends …abcd"), and never logged. "Remove saved key" deletes it. `ANTHROPIC_API_KEY` / `GEMINI_API_KEY` in `.env` also work.
 
@@ -288,9 +300,9 @@ A "Forecaster's take" card under the 3D sky: a short explanation from an AI play
 
 **Calls:** Claude through the `anthropic` package at low effort, with Anthropic's server-side fallback if a request is declined (not on Haiku). Gemini over plain HTTPS with the key in a header, never in the URL.
 
-**How often:** once per station every "Insight refresh" minutes. It refreshes early when the picture changes and the change holds for 10 minutes: the 3-hour pressure tendency band, the wind's compass octant (8 kt or more), lightning, rain, a 50%+ rain chance in the next 12 hours, or 25 kt+ gusts (`signature()`). Early refreshes are at least 15 minutes apart and at most 8 a day. After a failure it retries in 10 minutes and keeps showing the last good text, marked as not refreshed. No calls while the station's newest reading is over 90 minutes old. Added stations only get an insight while someone is viewing them.
+**How often:** once per station every "Insight refresh" minutes. It refreshes early when the picture changes and the change holds for 10 minutes: the 3-hour pressure tendency band, the wind's compass octant (8 kt or more), lightning, rain, a 50%+ rain chance in the next 12 hours, or 25 kt+ gusts (`signature()`). Early refreshes are at least 15 minutes apart, at most "Early refreshes per day" (default 8). After a failure it retries in 10 minutes and keeps showing the last good text, marked as not refreshed. No calls while the station's newest reading is over 90 minutes old. Added stations only get an insight while someone is viewing them, and only if "Insights for added stations" is on.
 
-**Cost:** about 1–2 cents per Opus insight, roughly $5–15 a month at the default; Haiku is well under $1 a month. Billed to the user's own API account. The Settings page shows whether it's working and the last error.
+**Cost:** see "Limits" above. About 1–2 cents per Opus insight, roughly $5–15 a month at the default; Haiku is well under $1 a month. Billed to the user's own API account. The Settings page shows whether it's working and the last error.
 
 ### 5.4 Station METAR (Aviation page)
 
@@ -448,6 +460,10 @@ Ideas that fit this project. Agents: add new ones here, and suggest them to Zeke
 ## 12. Change log
 
 Newest first. **Add an entry for every push to `main`** (see the rules below).
+
+### 2026-12-06 · AI limits and presets
+- New ⚙ Settings → **AI limits** group: per-day caps for Gemini and Claude, a Claude monthly budget, early refreshes per day, and on/off for added stations' insights. Presets fill them in, including **Gemini free tier**. See [5.7](#57-ai-insight-home-page).
+- When Google or Anthropic says a quota is used up, the app pauses that provider until it resets and uses the other one. Usage shows on the Settings page.
 
 ### 2026-12-06 · AI weather insight
 - New "Forecaster's take" card on the home page: a meteorology professor (Claude or Gemini) explains what's changing and what it means for the next 6–72 hours. Keys are entered on the Settings page (write-only, stored in `secrets.json`). See [5.7](#57-ai-insight-home-page).

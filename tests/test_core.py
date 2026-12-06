@@ -592,3 +592,70 @@ def test_model_matching_and_off_migration(tmp_path):
     SettingsStore(s, str(tmp_path / "m.db"))
     assert s.ai_show is False and s.ai_provider in ("claude-first", "gemini-first", "claude", "gemini")
     assert json.loads((tmp_path / "settings.json").read_text()) == {"ai_show": False}
+
+
+def test_ai_limits_presets_and_quota(tmp_path, monkeypatch):
+    from app import insights
+    from app.settings_store import validate
+    # Every preset value passes the Settings validation, and each preset sets every limit field
+    for name, p in insights.LIMIT_PRESETS.items():
+        assert set(p["values"]) == set(insights.LIMIT_FIELDS), name
+        for k, v in p["values"].items():
+            assert validate(k, v) == v
+    svc = _insight_service(str(tmp_path))
+    ins = svc.insights
+    svc.s.anthropic_api_key, svc.s.gemini_api_key = "a" * 30, "g" * 30
+    svc.s.ai_provider = "gemini-first"
+    svc.s.ai_gemini_daily_max = 2
+    calls = []
+
+    async def gemini(client, key, model, f, system=None):
+        calls.append("gemini")
+        return "Gemini says pressure is falling."
+
+    async def claude(key, model, f, system=None):
+        calls.append("claude")
+        return "Claude says pressure is falling.", model, 0.02
+
+    monkeypatch.setattr(insights, "ask_gemini", gemini)
+    monkeypatch.setattr(insights, "ask_claude", claude)
+    for _ in range(3):
+        ins.invalidate()
+        asyncio.run(ins.refresh("home"))
+    # Two Gemini insights, then its daily cap hands over to Claude
+    assert calls == ["gemini", "gemini", "claude"]
+    u = ins.usage.summary()
+    assert u["gemini"]["calls_today"] == 2 and u["claude"]["calls_today"] == 1 and u["claude"]["cost_month"] == 0.02
+    # Counts survive a restart (kept in the history database)
+    assert insights.Usage(svc.db, lambda: "America/Chicago").calls_today("gemini") == 2
+    # Claude monthly budget
+    svc.s.ai_claude_monthly_usd = 0.02
+    assert "budget" in ins.limit_reason("claude") and ins.allowed() == []
+    assert ins.state("home")["limited"] and not ins.due("home")
+    svc.s.ai_claude_monthly_usd = 0
+    svc.s.ai_gemini_daily_max = 0
+
+    # Google says the daily quota is used up: Gemini pauses until midnight Pacific, Claude takes over
+    body = {"error": {"code": 429, "details": [
+        {"@type": "type.googleapis.com/google.rpc.QuotaFailure",
+         "violations": [{"quotaMetric": "generativelanguage.googleapis.com/generate_content_free_tier_requests",
+                         "quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]},
+        {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "41s"}]}}
+    now = time.time()
+    until, daily = insights._gemini_quota_until(body, now)
+    assert daily and 0 < until - now <= 86400 + 10
+
+    async def gemini_quota(client, key, model, f, system=None):
+        raise insights.QuotaError("Gemini's daily quota is used up", until)
+
+    monkeypatch.setattr(insights, "ask_gemini", gemini_quota)
+    calls.clear()
+    ins.invalidate()
+    asyncio.run(ins.refresh("home"))
+    assert calls == ["claude"] and ins.usage.blocked("gemini")
+    assert ins.allowed() == ["claude"]
+    # Added stations can be switched off
+    svc.s.ai_peers = False
+    assert not ins.due("230220")
+    assert insights.claude_cost("claude-haiku-5-5", 1_000_000, 0) == 0.10
+    assert insights.claude_cost("claude-unknown-9", 0, 1_000_000) == 40.0  # unknown: priced high, to be safe

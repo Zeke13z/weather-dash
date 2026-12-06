@@ -20,7 +20,7 @@ import json
 import logging
 import math
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 import httpx
@@ -32,7 +32,7 @@ log = logging.getLogger("insights")
 MIN_GAP_S = 15 * 60  # fastest an early "something changed" refresh can happen
 RETRY_AFTER_ERROR_S = 10 * 60
 SETTLE_S = 10 * 60  # a changed picture must hold this long before it triggers an early refresh
-MAX_EARLY_PER_DAY = 8  # cap on early refreshes, so a jumpy day can't run up the bill
+MAX_EARLY_PER_DAY = 8  # default cap on early refreshes (Settings: ai_early_max)
 STALE_OBS_S = 90 * 60  # don't pay for an insight on readings older than this (station offline)
 
 MODEL_LIST_TTL_S = 24 * 3600  # model lists are re-checked once a day (and from the Settings page)
@@ -105,6 +105,80 @@ SYSTEM = system_prompt()
 
 class InsightError(Exception):
     pass
+
+
+class QuotaError(InsightError):
+    """The provider said a quota or spend limit is used up; `until` is when to try it again."""
+    def __init__(self, msg: str, until: float):
+        super().__init__(msg)
+        self.until = until
+
+
+# Claude prices in US$ per million tokens (input, output), for the monthly budget.
+# Thinking counts as output. Unknown models use the highest price, to stay on the safe side.
+# Agents: re-check with the model lists (rule 8). Last checked 2026-12-06.
+CLAUDE_PRICES = {
+    "claude-fable-5-2": (8.0, 40.0), "claude-opus-5-5": (4.0, 20.0), "claude-sonnet-5-5": (2.0, 10.0),
+    "claude-haiku-5-5": (0.10, 0.50),
+}
+_PRICE_FALLBACK = (8.0, 40.0)
+
+
+def claude_cost(model: str, in_tokens: int, out_tokens: int) -> float:
+    pin, pout = next((v for k, v in CLAUDE_PRICES.items() if model.startswith(k)), _PRICE_FALLBACK)
+    return (in_tokens * pin + out_tokens * pout) / 1e6
+
+
+# Limit presets for the Settings page. Picking one fills in the limit fields; changing any of
+# them afterwards makes the preset "Custom". Gemini's free tier is per Google Cloud project and
+# per model and changes often (December 2025: about 20 requests a day for Flash models, 5 a
+# minute); Google only shows the current numbers in AI Studio. The app also learns from Google's
+# "quota used up" answer and pauses Gemini until the quota resets (midnight Pacific).
+LIMIT_FIELDS = ("ai_gemini_daily_max", "ai_claude_daily_max", "ai_claude_monthly_usd", "ai_refresh_minutes",
+                "ai_early_max", "ai_peers")
+LIMIT_PRESETS = {
+    "gemini-free": {"label": "Gemini free tier (about 20 requests a day)",
+                    "values": {"ai_gemini_daily_max": 18, "ai_claude_daily_max": 0, "ai_claude_monthly_usd": 0,
+                               "ai_refresh_minutes": 90, "ai_early_max": 2, "ai_peers": False}},
+    "claude-5": {"label": "Claude, about $5 a month",
+                 "values": {"ai_gemini_daily_max": 0, "ai_claude_daily_max": 0, "ai_claude_monthly_usd": 5,
+                            "ai_refresh_minutes": 60, "ai_early_max": 8, "ai_peers": True}},
+    "claude-15": {"label": "Claude, about $15 a month",
+                  "values": {"ai_gemini_daily_max": 0, "ai_claude_daily_max": 0, "ai_claude_monthly_usd": 15,
+                             "ai_refresh_minutes": 60, "ai_early_max": 8, "ai_peers": True}},
+    "frugal": {"label": "Frugal: a few insights a day on any provider",
+               "values": {"ai_gemini_daily_max": 8, "ai_claude_daily_max": 8, "ai_claude_monthly_usd": 2,
+                          "ai_refresh_minutes": 180, "ai_early_max": 2, "ai_peers": False}},
+    "none": {"label": "No extra limits (just the refresh interval)",
+             "values": {"ai_gemini_daily_max": 0, "ai_claude_daily_max": 0, "ai_claude_monthly_usd": 0,
+                        "ai_refresh_minutes": 60, "ai_early_max": 8, "ai_peers": True}},
+}
+LIMIT_PRESET_CHOICES = [["custom", "Custom (set the limits below)"]] + [[k, v["label"]] for k, v in LIMIT_PRESETS.items()]
+
+
+def _next_pacific_midnight(now: float) -> float:
+    from zoneinfo import ZoneInfo
+    pt = datetime.fromtimestamp(now, ZoneInfo("America/Los_Angeles"))
+    nxt = (pt + timedelta(days=1)).replace(hour=0, minute=0, second=5, microsecond=0)
+    return nxt.timestamp()
+
+
+def _gemini_quota_until(body: dict, now: float) -> tuple[float, bool]:
+    """From Google's 429 answer: (when to try again, whether it was a per-day quota)."""
+    delay = 60.0
+    daily = False
+    for d in (body.get("error") or {}).get("details") or []:
+        t = d.get("@type", "")
+        if t.endswith("RetryInfo"):
+            try:
+                delay = max(delay, float(str(d.get("retryDelay", "60s")).rstrip("s")))
+            except ValueError:
+                pass
+        if t.endswith("QuotaFailure"):
+            for v in d.get("violations") or []:
+                if "PerDay" in (v.get("quotaId") or "") or "per_day" in (v.get("quotaMetric") or ""):
+                    daily = True
+    return (_next_pacific_midnight(now) if daily else now + delay), daily
 
 
 # ---- units -----------------------------------------------------------------
@@ -298,8 +372,9 @@ def _clean(text: str) -> str:
     return text[:900]
 
 
-async def ask_claude(key: str, model: str, facts: dict, system: str = SYSTEM) -> tuple[str, str]:
-    """Returns (text, model that actually answered: a declined request may be served by a fallback)."""
+async def ask_claude(key: str, model: str, facts: dict, system: str = SYSTEM) -> tuple[str, str, float]:
+    """Returns (text, model that actually answered: a declined request may be served by a fallback,
+    estimated cost in US$)."""
     try:
         import anthropic
     except ImportError:
@@ -320,8 +395,13 @@ async def ask_claude(key: str, model: str, facts: dict, system: str = SYSTEM) ->
         raise InsightError("Claude rejected the API key") from None
     except anthropic.PermissionDeniedError:
         raise InsightError("this Claude API key can't use that model") from None
-    except anthropic.RateLimitError:
-        raise InsightError("Claude rate limit or credit limit reached") from None
+    except anthropic.RateLimitError as exc:
+        msg = str(getattr(exc, "message", "") or exc).lower()
+        if "spend" in msg or "credit" in msg or "billing" in msg or "monthly" in msg:
+            now = datetime.now(tz=timezone.utc)
+            first = (now.replace(day=1) + timedelta(days=32)).replace(day=1, hour=0, minute=5, second=0, microsecond=0)
+            raise QuotaError("Claude spend or credit limit reached", first.timestamp()) from None
+        raise QuotaError("Claude rate limit reached", time.time() + 120) from None
     except anthropic.NotFoundError:
         raise InsightError(f"Claude doesn't offer the model '{model}' anymore; pick another in Settings") from None
     except anthropic.APIStatusError as exc:
@@ -332,7 +412,11 @@ async def ask_claude(key: str, model: str, facts: dict, system: str = SYSTEM) ->
         await client.close()
     if resp.stop_reason == "refusal":
         raise InsightError("Claude declined this request")
-    return _clean("".join(b.text for b in resp.content if b.type == "text")), getattr(resp, "model", None) or model
+    used = getattr(resp, "model", None) or model
+    u = getattr(resp, "usage", None)
+    tokens_in = sum(getattr(u, k, 0) or 0 for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+    cost = claude_cost(used, tokens_in, getattr(u, "output_tokens", 0) or 0)
+    return _clean("".join(b.text for b in resp.content if b.type == "text")), used, cost
 
 
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -362,7 +446,13 @@ async def ask_gemini(client: httpx.AsyncClient, key: str, model: str, facts: dic
     if r.status_code == 404:
         raise InsightError(f"Gemini doesn't offer the model '{model}' anymore; pick another in Settings")
     if r.status_code == 429:
-        raise InsightError("Gemini rate limit or quota reached")
+        try:
+            body = r.json()
+        except ValueError:
+            body = {}
+        until, daily = _gemini_quota_until(body if isinstance(body, dict) else {}, time.time())
+        raise QuotaError("Gemini's daily quota is used up (it resets at midnight Pacific)" if daily
+                         else "Gemini rate limit reached", until)
     if r.status_code >= 400:
         raise InsightError(f"Gemini API error {r.status_code}")
     data = r.json()
@@ -467,6 +557,86 @@ def replacement(model: str, offered: list[str]) -> Optional[str]:
     return None
 
 
+# ---- usage and limits ----------------------------------------------------------
+
+class Usage:
+    """Calls per day and Claude spend per month, per provider, kept in the history database so
+    a restart doesn't reset them. Gemini's day ends at midnight Pacific (when Google resets its
+    quota); Claude's day ends at the station's midnight and its month on the 1st (UTC, like Anthropic)."""
+
+    def __init__(self, db, tz_name):
+        self.db = db
+        self.tz_name = tz_name
+        try:
+            self.data = json.loads(db.get_meta("ai_usage") or "{}")
+        except (ValueError, TypeError):
+            self.data = {}
+        if not isinstance(self.data, dict):
+            self.data = {}
+
+    def _day(self, prov: str, now: float) -> str:
+        from zoneinfo import ZoneInfo
+        tz = ZoneInfo("America/Los_Angeles") if prov == "gemini" else ZoneInfo(self.tz_name())
+        return datetime.fromtimestamp(now, tz).strftime("%Y-%m-%d")
+
+    @staticmethod
+    def _month(now: float) -> str:
+        return datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m")
+
+    def _p(self, prov: str, now: float) -> dict:
+        d = self.data.setdefault(prov, {})
+        if d.get("day") != self._day(prov, now):
+            d.update(day=self._day(prov, now), calls=0)
+        if d.get("month") != self._month(now):
+            d.update(month=self._month(now), cost=0.0, month_calls=0)
+        return d
+
+    def calls_today(self, prov: str, now: Optional[float] = None) -> int:
+        return self._p(prov, now or time.time()).get("calls", 0)
+
+    def cost_month(self, prov: str, now: Optional[float] = None) -> float:
+        return self._p(prov, now or time.time()).get("cost", 0.0)
+
+    def record(self, prov: str, cost: float = 0.0, now: Optional[float] = None) -> None:
+        d = self._p(prov, now or time.time())
+        d["calls"] = d.get("calls", 0) + 1
+        d["month_calls"] = d.get("month_calls", 0) + 1
+        d["cost"] = round(d.get("cost", 0.0) + cost, 6)
+        self._save()
+
+    def record_cost(self, prov: str, cost: float, now: Optional[float] = None) -> None:
+        d = self._p(prov, now or time.time())
+        d["cost"] = round(d.get("cost", 0.0) + cost, 6)
+        self._save()
+
+    def block(self, prov: str, until: float, why: str) -> None:
+        self.data.setdefault(prov, {}).update(blocked_until=until, blocked_why=why)
+        self._save()
+
+    def blocked(self, prov: str, now: Optional[float] = None) -> Optional[str]:
+        d = self.data.get(prov) or {}
+        if (d.get("blocked_until") or 0) > (now or time.time()):
+            return d.get("blocked_why") or "paused"
+        return None
+
+    def summary(self, now: Optional[float] = None) -> dict:
+        now = now or time.time()
+        out = {}
+        for prov in ("claude", "gemini"):
+            d = self._p(prov, now)
+            out[prov] = {"calls_today": d.get("calls", 0), "calls_month": d.get("month_calls", 0),
+                         "cost_month": round(d.get("cost", 0.0), 4) if prov == "claude" else None,
+                         "paused_until": d.get("blocked_until") if self.blocked(prov, now) else None,
+                         "paused_why": self.blocked(prov, now)}
+        return out
+
+    def _save(self) -> None:
+        try:
+            self.db.set_meta("ai_usage", json.dumps(self.data))
+        except Exception as exc:  # noqa: BLE001 - counting must never break an insight
+            log.warning("Couldn't save AI usage: %s", type(exc).__name__)
+
+
 # ---- the engine ------------------------------------------------------------
 
 class Insights:
@@ -481,6 +651,7 @@ class Insights:
         self._early: dict[str, list[float]] = {}
         # provider -> {"models": [[id, label]], "checked": ts, "error": str, "source": "live"|"built-in"}
         self.models: dict[str, dict] = {}
+        self.usage = Usage(svc.db, lambda: svc.station.timezone)
         self._models_lock = asyncio.Lock()
 
     # Which providers to try, in order, given the setting and the keys present.
@@ -491,6 +662,25 @@ class Insights:
         have = {"claude": bool(s.anthropic_api_key), "gemini": bool(s.gemini_api_key)}
         return [p for p in order if have[p]]
 
+    def limit_reason(self, prov: str, now: Optional[float] = None) -> Optional[str]:
+        """Why this provider can't be used right now (a limit from Settings or the provider), or None."""
+        s = self.svc.s
+        now = now or time.time()
+        why = self.usage.blocked(prov, now)
+        if why:
+            return why
+        name = "Claude" if prov == "claude" else "Gemini"
+        cap = s.ai_claude_daily_max if prov == "claude" else s.ai_gemini_daily_max
+        if cap and self.usage.calls_today(prov, now) >= cap:
+            return f"{name} reached your limit of {cap} insights today"
+        if prov == "claude" and s.ai_claude_monthly_usd and \
+                self.usage.cost_month("claude", now) >= s.ai_claude_monthly_usd:
+            return f"Claude reached your ${s.ai_claude_monthly_usd:g} budget for this month"
+        return None
+
+    def allowed(self, now: Optional[float] = None) -> list[str]:
+        return [p for p in self.plan() if not self.limit_reason(p, now)]
+
     def state(self, key: str) -> dict:
         s = self.svc.s
         if not s.ai_show:
@@ -499,10 +689,16 @@ class Insights:
             return {"status": "no-key"}
         hit = self.cache.get(key)
         offline = self._offline(key)
+        limited = None
+        if not self.allowed():
+            limited = "; ".join(r for r in (self.limit_reason(p) for p in self.plan()) if r)
+        if key != "home" and not s.ai_peers:
+            limited = "insights for added stations are turned off in Settings"
         if not hit:
-            return {"status": "offline" if offline else "pending", "busy": key in self._busy}
+            st = "offline" if offline else "limited" if limited else "pending"
+            return {"status": st, "busy": key in self._busy, "limited": limited}
         return {"status": "ok" if hit.get("text") else "error", **hit, "busy": key in self._busy,
-                "offline": offline}
+                "offline": offline, "limited": limited}
 
     def _offline(self, key: str) -> bool:
         inp = self._inputs(key)
@@ -523,7 +719,9 @@ class Insights:
                     tz=svc._tz_named(p.get("timezone")), alerts=[])
 
     def due(self, key: str, now: Optional[float] = None) -> bool:
-        if not self.svc.s.ai_show or not self.plan() or key in self._busy:
+        if not self.svc.s.ai_show or not self.allowed(now) or key in self._busy:
+            return False
+        if key != "home" and not self.svc.s.ai_peers:
             return False
         now = now or time.time()
         inp = self._inputs(key)
@@ -547,7 +745,7 @@ class Insights:
             return False
         early = [t for t in self._early.get(key, []) if now - t < 86400]
         self._early[key] = early
-        return age >= MIN_GAP_S and now - seen[1] >= SETTLE_S and len(early) < MAX_EARLY_PER_DAY
+        return age >= MIN_GAP_S and now - seen[1] >= SETTLE_S and len(early) < self.svc.s.ai_early_max
 
     def invalidate(self) -> None:
         """Settings changed (keys, provider, units): make the next check refresh."""
@@ -576,14 +774,23 @@ class Insights:
         system = system_prompt(s.ai_level, s.ai_sentences)
         errors = []
         try:
-            for prov in self.plan():
+            for prov in self.allowed():
                 try:
                     if prov == "claude":
-                        text, model = await ask_claude(s.anthropic_api_key, self.model_for("claude"), facts, system)
+                        self.usage.record("claude")  # counted before the answer, so a slow call can't slip past a cap
+                        text, model, cost = await ask_claude(s.anthropic_api_key, self.model_for("claude"), facts, system)
+                        self.usage.record_cost("claude", cost)
                     else:
                         model = self.model_for("gemini")
+                        self.usage.record("gemini")
                         text = await ask_gemini(self.svc.client, s.gemini_api_key, model, facts, system)
                     text = _clean(text)
+                except QuotaError as exc:
+                    self.usage.block(prov, exc.until, str(exc))
+                    name, msg = ("Claude" if prov == "claude" else "Gemini"), str(exc)
+                    errors.append(msg if msg.startswith(name) else f"{name}: {msg}")
+                    log.warning("AI insight for %s via %s: %s", key, prov, exc)
+                    continue
                 except InsightError as exc:
                     name, msg = ("Claude" if prov == "claude" else "Gemini"), str(exc)
                     errors.append(msg if msg.startswith(name) else f"{name}: {msg}")
@@ -688,7 +895,7 @@ class Insights:
 
 def public(st: dict) -> dict:
     """What the browser gets (no internal bookkeeping)."""
-    keep = ("status", "text", "provider", "model", "ts", "error", "busy", "offline")
+    keep = ("status", "text", "provider", "model", "ts", "error", "busy", "offline", "limited")
     out = {k: st[k] for k in keep if k in st}
     if "sig" in st or "tried" in st:
         out["stale"] = bool(st.get("error")) and bool(st.get("text"))

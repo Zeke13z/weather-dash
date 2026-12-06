@@ -33,7 +33,8 @@ function renderInsight(st) {
     return;
   }
   if (!st.text) {
-    text.textContent = st.status === "offline" ? "Waiting for fresh readings from the station before writing an insight."
+    text.textContent = st.status === "limited" ? `Paused: ${st.limited}. You can change the limits in Settings → AI limits.`
+      : st.status === "offline" ? "Waiting for fresh readings from the station before writing an insight."
       : st.status === "pending" || st.busy ? "Working on it: reading the station's trends and the forecast…"
       : `Couldn't get an insight right now (${st.error || "unknown error"}). It will try again in about 10 minutes.`;
     meta.textContent = "";
@@ -41,7 +42,7 @@ function renderInsight(st) {
   }
   text.textContent = st.text;
   const who = AI_NAMES[st.model] || st.model || st.provider;
-  meta.textContent = `· ${who} · ${fmt.time(st.ts)}${st.stale ? " · couldn't refresh, showing the last one" : st.offline ? " · station offline, not updating" : ""}`;
+  meta.textContent = `· ${who} · ${fmt.time(st.ts)}${st.stale ? " · couldn't refresh, showing the last one" : st.offline ? " · station offline, not updating" : st.limited ? ` · paused: ${st.limited}` : ""}`;
   meta.title = st.error || "";
 }
 

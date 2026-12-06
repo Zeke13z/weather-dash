@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import UNIT_CHOICES, Place, Settings
-from .insights import LEVELS, PROVIDERS, SENTENCES
+from .insights import LEVELS, LIMIT_PRESET_CHOICES, LIMIT_PRESETS, PROVIDERS, SENTENCES
 from .peers import MAX_PEERS, clean_entry
 
 # key, label, group, type, extra
@@ -67,9 +67,25 @@ FIELDS: list[dict[str, Any]] = [
      "choices": LEVELS, "help": "How the professor explains it, like a college course level."},
     {"key": "ai_sentences", "label": "Length", "group": "AI insight", "type": "choice", "live": True,
      "choices": SENTENCES},
-    {"key": "ai_refresh_minutes", "label": "Insight refresh (min)", "group": "AI insight", "type": "int",
+    {"key": "ai_limit_preset", "label": "Limits preset", "group": "AI limits", "type": "choice", "live": True,
+     "choices": LIMIT_PRESET_CHOICES, "presets": {k: v["values"] for k, v in LIMIT_PRESETS.items()},
+     "help": "Picking one fills in the limits below; change any of them to make your own. Gemini's free tier allows only about 20 requests a day per model (Google changes it; see aistudio.google.com > Usage). If Google or Anthropic says a quota is used up, the app pauses that provider until it resets and uses the other one."},
+    {"key": "ai_refresh_minutes", "label": "Insight refresh (min)", "group": "AI limits", "type": "int",
      "min": 30, "max": 360, "live": True,
-     "help": "A new insight at least this often. It also refreshes early (at most every 15 min, 8 times a day) when the pressure trend, wind direction, rain, lightning or rain chances change and stay changed for 10 minutes."},
+     "help": "A new insight at least this often (each station being viewed)."},
+    {"key": "ai_early_max", "label": "Early refreshes per day", "group": "AI limits", "type": "int",
+     "min": 0, "max": 24, "live": True,
+     "help": "Extra insights when the pressure trend, wind, rain, lightning or rain chances change and stay changed for 10 minutes (at most every 15 min). 0 = only on the schedule."},
+    {"key": "ai_peers", "label": "Insights for added stations", "group": "AI limits", "type": "bool", "live": True,
+     "help": "When you view another station on the home page, it gets its own insight (more calls)."},
+    {"key": "ai_gemini_daily_max", "label": "Gemini: most insights per day", "group": "AI limits", "type": "int",
+     "min": 0, "max": 10000, "live": True,
+     "help": "0 = no limit. The day ends at midnight Pacific, when Google resets its quota. When reached, Claude is used if it has a key."},
+    {"key": "ai_claude_daily_max", "label": "Claude: most insights per day", "group": "AI limits", "type": "int",
+     "min": 0, "max": 10000, "live": True, "help": "0 = no limit."},
+    {"key": "ai_claude_monthly_usd", "label": "Claude: monthly budget (US$)", "group": "AI limits", "type": "float",
+     "min": 0, "max": 1000, "step": 0.5, "live": True,
+     "help": "0 = no budget. Estimated from the tokens each answer used and Anthropic's list prices; the month starts on the 1st (UTC). Set a hard limit in console.anthropic.com too."},
     {"key": "airports", "label": "Airports", "group": "Aviation", "type": "airports", "live": True,
      "help": "ICAO codes for the aviation page, e.g. KDAL."},
     {"key": "metar_ident", "label": "Station METAR identifier", "group": "Aviation", "type": "ident", "live": True,
