@@ -1,6 +1,6 @@
 // Settings page: renders every editable setting from /api/settings, grouped,
 // and saves only what changed. Validation happens on the server too.
-import { $, $$, api, esc, initTheme, setUnits, unit } from "./common.js";
+import { $, $$, api, esc, initTheme, setUnits, unit, initStationNav } from "./common.js";
 
 let fields = [];
 let draft = {}; // key -> new value (null = reset to default)
@@ -340,6 +340,7 @@ async function boot() {
   fields = s.fields;
   renderInfo(s);
   initTheme(s.info.station);
+  initStationNav([]); // keeps the chosen station on the nav links
   render();
   renderUpdates();
   $("#save").addEventListener("click", save);

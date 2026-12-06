@@ -210,6 +210,12 @@ async def bootstrap(station: str = STATION_Q):
     return out
 
 
+@app.get("/api/wind-trace")
+async def wind_trace(minutes: int = Query(3, ge=1, le=5), station: str = STATION_Q):
+    """Recent wind samples (kt, direction from) for the Wind trace on the home page."""
+    return svc.wind_trace(_Pick(station).peer, minutes)
+
+
 @app.get("/api/station-view")
 async def station_view(station: str = STATION_Q):
     """The live parts of the home page for one added station (refreshed when its readings arrive)."""
@@ -325,10 +331,10 @@ async def records(station: str = STATION_Q):
 
 
 @app.get("/api/windrose")
-async def windrose(hours: float = Query(24, gt=0, le=24 * 400)):
+async def windrose(hours: float = Query(24, gt=0, le=24 * 400), station: str = STATION_Q):
     """16 direction sectors x speed bins (kt), as % of observations."""
     end = int(time.time())
-    winds = svc.db.winds(end - int(hours * 3600), end)
+    winds = _Pick(station).db.winds(end - int(hours * 3600), end)
     bins = [0, 3, 7, 11, 17, 22, 28]
     labels = ["Calm <3", "3-7", "7-11", "11-17", "17-22", "22-28", "28+"]
     grid = [[0] * (len(bins)) for _ in range(16)]

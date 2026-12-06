@@ -17,6 +17,7 @@ This is the master lookup file for anyone, human or AI, who works on this projec
 | Understand the weather math | [4. Weather math](#4-weather-math) |
 | Change how the pages look | [5. Pages and design](#5-pages-and-design) |
 | Compare with other people's Tempest stations | [5.3 Compare page](#53-compare-page) |
+| Read the Wind trace (time hodograph) | [5.6 Wind trace](#56-wind-trace-home-page) |
 | Show an added station on the home page, or change units / map background | [5.5 Station switcher, units and map](#55-station-switcher-units-and-map) |
 | Understand the Station METAR on the Aviation page | [5.4 Station METAR](#54-station-metar-aviation-page) |
 | Change a setting (cities, airports, alerts) | [6. Settings](#6-settings): use the ⚙ Settings page |
@@ -117,6 +118,7 @@ API endpoints (all in `main.py`; all return JSON):
 | Endpoint | Returns |
 |---|---|
 | `/api/bootstrap?station=home` | Everything a page needs on first load. `station` can be an added station's number to show it on the home page. Also returns `units` and the `stations` list. |
+| `/api/wind-trace?minutes=3&station=home` | Recent wind samples (3-second for yours, 1-minute for added stations) for the Wind trace |
 | `/api/station-view?station=N` | The live parts of the home page for an added station (fetched when its readings arrive) |
 | `/api/current` | Latest observation plus derived numbers |
 | `/api/forecast` | 10-day and 48-hour forecast, plus the plain-English summary |
@@ -239,7 +241,7 @@ The score (in `peers.py`, `comfort_score`) starts at 100 and takes off points fo
 
 ### 5.5 Station switcher, units and map
 
-**Station switcher.** When you've added other Tempest stations, the home page shows a dropdown next to the station name. Picking one opens `/?station=<number>`, which shows that station the same way as yours: the 3D sky, tiles, outlook, history charts and records. Differences:
+**Station switcher.** When you've added other Tempest stations, the top bar on Home, Aviation and Compare shows a station dropdown (`initStationNav` in `common.js`). Picking one reloads the page with `?station=<number>`, and the Home/Aviation/Compare links carry it, so you can flip between pages and stations. Home shows that station the same way as yours: the 3D sky, tiles, wind trace, outlook, history charts and records. Aviation follows it too (surface numbers, wind rose, trends, Station METAR); airports and the model sounding stay at your home. Differences:
 - Its readings come live from Tempest about once a minute (no 3-second wind), and its forecast is Open-Meteo's at its location.
 - Its history starts the day you added it, because Tempest won't share another person's past readings with our token. Each added station keeps its own file at `<data folder>/peers/<number>.db`. Removing a station keeps the file, so adding it back keeps its history.
 - Alerts (lightning, freeze, wind, NWS) are about your home, so they're hidden on another station's view.
@@ -254,6 +256,14 @@ The score (in `peers.py`, `comfort_score`) starts at 100 and takes off points fo
 - Raw METAR/TAF text stays as published.
 
 **Map background.** "Map background" on the Settings page picks the default base map, and a switcher in the map's corner changes it on the spot. All are free and need no API key: CARTO light/dark (Auto), OpenStreetMap, Esri satellite, OpenTopoMap, and Esri light/dark gray. Google Maps isn't offered because its tiles need a paid API key. Radar, lightning rings, alerts and places draw on top of any of them.
+
+### 5.6 Wind trace (home page)
+
+A hodograph like a weather balloon's wind plot, but through time instead of height. Each dot is a wind vector (where the air is blowing toward, the standard hodograph convention), joined in time order from faint (oldest) to bright (newest); the arrow is the vector average. Buttons pick the last 1–5 minutes (remembered in the browser).
+- Your station: the 3-second wind. The server keeps the last ~5 minutes in memory (`rapid_hist` in `service.py`), and new samples arrive over the live stream. After a restart it fills up again within minutes.
+- Added stations: Tempest only sends their 1-minute readings, so their trace has 1–5 points.
+- Stats: vector average, speed range, direction range, and steadiness (vector average ÷ average speed; 100% = every sample from the same direction).
+- API: `/api/wind-trace?minutes=1..5&station=…`.
 
 ### 5.4 Station METAR (Aviation page)
 
@@ -408,6 +418,10 @@ Ideas that fit this project. Agents: add new ones here, and suggest them to Zeke
 ## 12. Change log
 
 Newest first. **Add an entry for every push to `main`** (see the rules below).
+
+### 2026-12-06 · Station picker in the top bar, Wind trace
+- The station dropdown moved from the home page hero to the top bar of Home, Aviation and Compare, and the page links keep the chosen station. Aviation now follows it (surface, wind rose, trends, Station METAR). See [5.5](#55-station-switcher-units-and-map).
+- New **Wind trace** on the home page: a hodograph of the last 1–5 minutes of wind. See [5.6](#56-wind-trace-home-page).
 
 ### 2026-12-06 · Every station on the home page, units and map background
 - Home page station switcher: any added station can be shown the same way as yours (`/?station=<number>`). Each added station now keeps its own history from the day it was added. See [5.5](#55-station-switcher-units-and-map).

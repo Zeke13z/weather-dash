@@ -62,7 +62,7 @@ export const fmt = {
   dist(v, d = 0) { return isNum(v) ? cv.dist(v).toFixed(d) : "--"; },
   signed(v, d = 2) { return isNum(v) ? (v > 0 ? "+" : v < 0 ? "−" : "±") + Math.abs(v).toFixed(d) : "--"; },
   pct(v) { return isNum(v) ? `${Math.round(v)}%` : "--"; },
-  dir(v) { return isNum(v) ? String(Math.round(v) % 360 || 360).padStart(3, "0") + "°" : "--"; },
+  dir(v) { return isNum(v) ? String(((Math.round(v) % 360) + 360) % 360 || 360).padStart(3, "0") + "°" : "--"; },
   time(ts, opts = { hour: "numeric", minute: "2-digit" }) {
     const d = typeof ts === "number" ? new Date(ts * 1000) : new Date(ts);
     return isNaN(d) ? "--" : d.toLocaleTimeString([], opts);
@@ -182,6 +182,34 @@ export function initTheme(st) {
   document.querySelectorAll("[data-theme-btn]").forEach((b) => b.addEventListener("click", () => { writePref(b.dataset.themeBtn); applyTheme(); }));
   applyTheme();
   setInterval(applyTheme, 60000);
+}
+
+// ---------- station selector (top bar, every page) ----------
+// Which station the page shows: "home" or an added station's number, from ?station=.
+export const VIEW = new URLSearchParams(location.search).get("station") || "home";
+export const withStation = (path, view = VIEW) =>
+  (view === "home" ? path : `${path}${path.includes("?") ? "&" : "?"}station=${encodeURIComponent(view)}`);
+export function initStationNav(stations) {
+  const nav = document.querySelector(".nav");
+  const list = Array.isArray(stations) ? stations : [];
+  // Carry the choice between pages.
+  for (const a of nav?.querySelectorAll("a") || []) {
+    const href = a.getAttribute("href");
+    if (["/", "/aviation", "/compare", "/settings"].includes(href)) a.href = withStation(href);
+  }
+  if (!nav || list.length < 2) return;
+  let sel = document.querySelector("#nav-station");
+  if (!sel) {
+    sel = document.createElement("select");
+    sel.id = "nav-station";
+    sel.className = "nav-station";
+    sel.setAttribute("aria-label", "Station");
+    sel.title = "Station shown on Home and Aviation";
+    nav.after(sel);
+  }
+  sel.innerHTML = list.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}${s.id === "home" ? " (yours)" : ""}</option>`).join("");
+  sel.value = list.some((s) => s.id === VIEW) ? VIEW : "home";
+  sel.onchange = () => { location.href = withStation(location.pathname, sel.value); };
 }
 
 // ---------- live indicator ----------
