@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Compare Weather</title>
+  <link rel="icon" href="/static/icon.svg">
+  <link rel="stylesheet" href="/static/css/app.css">
+  <script>
+    try { const p = localStorage.getItem("wd-theme") || "auto"; const h = new Date().getHours();
+      document.documentElement.dataset.theme = p === "auto" ? (h >= 7 && h < 18 ? "light" : "dark") : p; } catch (e) {}
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="24" cy="24" r="11" fill="#f6b21a"/><path d="M18 50h30a10 10 0 0 0 1-19.9A14 14 0 0 0 22 26.5 11.5 11.5 0 0 0 18 50z" fill="#e8edf5" stroke="#b9c3d3"/></svg>
+      <span id="brand-name">Weather</span>
+    </div>
+    <nav class="nav"><a href="/">Home</a><a href="/aviation">Aviation</a><a href="/compare" class="active">Compare</a><a href="/settings" aria-label="Settings" title="Settings">⚙</a></nav>
+    <div class="spacer"></div>
+    <div class="seg" role="group" aria-label="Theme">
+      <button data-theme-btn="auto">Auto</button><button data-theme-btn="light">Light</button><button data-theme-btn="dark">Dark</button>
+    </div>
+  </header>
+
+  <main>
+    <section style="margin-top:8px">
+      <div class="section-head"><h2>Compare weather</h2><span class="sub" id="sub">Your station next to the Tempest stations you added. Live readings, refreshed every minute.</span></div>
+      <div id="winner"></div>
+      <div id="cards" class="grid cmp-cards"></div>
+    </section>
+    <section>
+      <div class="section-head"><h2>Side by side</h2><span class="sub">The best value in each row is highlighted.</span></div>
+      <div class="card cmp-wrap"><table class="cmp" id="table"></table></div>
+    </section>
+    <section>
+      <div class="card small muted" id="howto"></div>
+    </section>
+  </main>
+  <footer>Other stations' readings come live from Tempest. Their forecast (today's high, low and rain chance) comes from Open-Meteo at the station's location, because Tempest only shares forecasts with a station's owner.</footer>
+  <script type="module" src="/static/js/compare.js"></script>
+</body>
+</html>

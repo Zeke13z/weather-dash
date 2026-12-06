@@ -124,6 +124,10 @@ class Settings:
 
     cities: list[Place] = field(default_factory=lambda: _parse_cities(
         _env("CITIES", "Coppell, TX:32.9546:-97.0150")))
+    # Other people's public Tempest stations for the Compare page, e.g. "230220,12345".
+    # Names and locations are looked up from Tempest at startup.
+    tempest_stations: list[dict] = field(default_factory=lambda: [
+        {"id": int(x)} for x in _env("TEMPEST_STATIONS").replace(";", ",").split(",") if x.strip().isdigit()][:8])
     airports: list[str] = field(default_factory=lambda: [
         a.strip().upper() for a in _env("AIRPORTS", "KF46,KDAL,KDFW").split(",") if a.strip()])
     mag_declination: float = field(default_factory=lambda: _float("MAG_DECLINATION", 2.7))

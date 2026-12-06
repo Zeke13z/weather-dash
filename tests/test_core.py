@@ -175,3 +175,66 @@ def test_settings_rejects_bad_numbers_and_types():
     with pytest.raises(ValueError):
         validate("cities", [{"name": "A", "lat": 1, "lon": 1}, {"name": "a", "lat": 2, "lon": 2}])
     assert validate("alert_gust_kt", "35") == 35.0
+
+
+def test_parse_station_ref():
+    from app.peers import parse_station_ref
+    assert parse_station_ref("230220") == 230220
+    assert parse_station_ref("https://tempestwx.com/station/230220/") == 230220
+    assert parse_station_ref("tempestwx.com/station/230220/grid") == 230220
+    assert parse_station_ref("  https://tempestwx.com/map/230220/32.9/-96.7/12 ") == 230220
+    assert parse_station_ref("") is None and parse_station_ref("hello") is None and parse_station_ref("0") is None
+
+
+def test_stations_setting_validation():
+    import pytest
+    from app.settings_store import validate
+    v = validate("tempest_stations", [{"id": "230220", "name": " Lake ", "lat": 33, "lon": -96.5,
+                                       "device_id": 1247952, "elev_m": 160}])
+    assert v == [{"id": 230220, "name": "Lake", "lat": 33.0, "lon": -96.5, "elev_m": 160.0, "device_id": 1247952}]
+    assert validate("tempest_stations", [{"id": 5}])[0]["name"] == "Station 5"
+    assert validate("tempest_stations", [{"id": 5, "lat": float("nan"), "device_id": True}])[0]["lat"] is None
+    for bad in ([{"id": 1}, {"id": 1}], [{"id": "x"}], [{"id": -3}], "230220", [{"id": i} for i in range(1, 10)]):
+        with pytest.raises(ValueError):
+            validate("tempest_stations", bad)
+
+
+def test_comfort_score():
+    from app.peers import comfort_score
+    now = time.time()
+    nice = {"feels_f": 72, "dew_f": 50, "wind_kt": 5, "gust_kt": 8}
+    assert comfort_score(nice, now) == (100, [])
+    stormy = {"feels_f": 88, "dew_f": 72, "wind_kt": 18, "gust_kt": 35, "rain_rate_inhr": 0.3,
+              "lightning": {"count_1h": 4, "last_ts": now - 60, "last_distance_sm": 4}}
+    score, why = comfort_score(stormy, now)
+    assert score == 0 and "rain in the last hour" in why and why[0].startswith(("lightning", "windy", "hot"))
+    assert comfort_score({}, now) == (None, [])
+    overhead = {**nice, "lightning": {"count_1h": 1, "last_ts": now - 30, "last_distance_sm": 0.0}}
+    assert comfort_score(overhead, now)[0] == 70
+
+
+def test_peer_feed_and_compare():
+    from app.service import Service
+    s = Settings()
+    s.tempest_token = "x"
+    s.db_path = os.path.join(tempfile.mkdtemp(), "peer.db")
+    s.tempest_stations = [{"id": 230220, "name": "Lake", "lat": 33.0, "lon": -96.5, "elev_m": 160, "device_id": 777}]
+    svc = Service(s)
+    svc.station.station_id, svc.station.device_id = 1, 555
+    now = int(time.time())
+    mine = [now, 1, 2, 3, 200, 3, 990, 22, 50, 0, 0, 0, 0, 0, 0, 0, 2.6, 1]
+    theirs = [now, 3.8, 5.8, 8.1, 198, 3, 988.6, 23.8, 79, 0, 0, 0, 0, 0, 0, 0, 2.62, 1, 1.0, 0, 0, 0]
+    summary = {"dew_point": 19.9, "precip_total_1h": 0, "strike_count_1h": 0, "pressure_trend": "steady"}
+    # The other station's obs must not leak into ours, even if it arrives on our socket.
+    asyncio.run(svc.handle_message({"type": "obs_st", "device_id": 777, "obs": [theirs], "_source": "websocket"}))
+    assert svc.last_obs is None
+    asyncio.run(svc.handle_message({"type": "obs_st", "device_id": 555, "obs": [mine], "_source": "websocket"}))
+    asyncio.run(svc.handle_peer_message({"type": "obs_st", "device_id": 777, "obs": [theirs], "summary": summary}))
+    asyncio.run(svc.handle_peer_message({"type": "obs_st", "device_id": 999, "obs": [theirs], "summary": summary}))
+    cmp = svc.compare()
+    home, peer = cmp["rows"]
+    assert home["kind"] == "home" and peer["name"] == "Lake" and not peer.get("waiting")
+    assert abs(peer["temp_f"] - 74.8) < 0.1 and abs(peer["dew_f"] - 67.8) < 0.1
+    assert abs(peer["rain_today_in"] - 0.039) < 0.001 and 29 < peer["pressure_inhg"] < 30.5
+    assert 14 < peer["distance_mi"] < 17 and peer["score"] is not None
+    assert cmp["best_ids"] and set(cmp["best_ids"]) <= {1, 230220}
