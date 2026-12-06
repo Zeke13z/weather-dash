@@ -360,11 +360,13 @@ The full list with comments is in `.env.example`. The real token is also stored 
 
 ## 7. Running and deploying
 
-**On Unraid (the normal way).** Stock Unraid has no `docker compose`, so we use plain `docker` through `update.sh`. Zeke's server runs it this way (set up 2026-12-06).
-1. `cd /mnt/user/appdata && git clone https://github.com/Zeke13z/weather-dash.git weather-dash-src` (the repo is public, so no login is needed).
-2. `cd weather-dash-src && cp .env.example .env`, then put the token in `.env`. If port 8080 is taken, add `PORT=8765` (or another free port).
-3. `./update.sh` builds the image and starts the `weather-dash` container with host networking, the `.env` settings, and `/mnt/user/appdata/weather-dash` as `/data` (change it with `DATA_DIR=` in `.env`).
-4. Open `http://<server-ip>:<PORT>`. Zeke's is `http://192.168.50.125:8765`.
+**On Unraid (the normal way): an Unraid template.** Since 2026-12-06 Zeke's container is managed by Unraid's Docker page (not the command line), so it shows a version, has an autostart switch, and every setting can be changed with **Edit**.
+1. The image is `ghcr.io/zeke13z/weather-dash:latest`, built by GitHub on every push to `main`. The package must be **public** (GitHub → Packages → weather-dash → Package settings → Change visibility) so Unraid can download it without a login. It holds no secrets.
+2. Copy `unraid/weather-dash.xml` to `/boot/config/plugins/dockerMan/templates-user/my-weather-dash.xml`, then **Docker → Add Container → Template: weather-dash**. Fill in the Tempest token (a masked field), the web port (Zeke: `8765`, because 8080 is taken) and the time zone. Data = `/mnt/user/appdata/weather-dash`. Network is host (needed for the hub's UDP broadcasts).
+3. Less common options can go in `/mnt/user/appdata/weather-dash/.env` (the "Extra settings file", `ENV_FILE=/data/.env`); template values win over it. Almost everything else is on the app's own ⚙ Settings page.
+4. Open `http://<server-ip>:<PORT>` or click **WebUI** on the Docker page. Zeke's is `http://192.168.50.125:8765`.
+
+**The old way (command line):** `/mnt/user/appdata/weather-dash-src` + `./update.sh` builds a local image and runs it with plain `docker`. Unraid shows such a container as "3rd Party" and can't edit it, so don't mix the two: if you switch, stop and remove the old container first (the data folder stays).
 
 **To update (the easy way, works from a phone):** the container updates itself. Every time it **starts or restarts**, `launcher.py` asks GitHub for the newest commit on `main`, downloads it to `/data/code/<commit>/` and runs it. So after a change is merged, either:
 - press **⚙ Settings → Software version → Check for updates → Install update and restart** (the page reloads in about a minute), or
@@ -374,7 +376,7 @@ It does **not** check on a timer; Zeke asked for updates only when he triggers t
 
 Safety net: a new version is "pending" until it has run for 60 seconds or shuts down cleanly (`app/updates.py` then marks it "good"). If the container starts again while a version is still pending (it crashed), the launcher marks that commit "bad", goes back to the last good version, and won't try it again unless someone presses "Install update" for it. State lives in `/data/code/state.json`. The two newest good versions are kept.
 
-**When you still need `./update.sh`:** only when `Dockerfile`, `launcher.py` or the base image change, because those are baked into the image. Changed Python packages (`requirements.txt`) are installed by the launcher at start (and put back on a rollback). The launcher only accepts versions that contain `app/updates.py`, so it can never update itself into a copy that can't update. The container needs a restart policy (`--restart unless-stopped`; `update.sh`, Compose and the Unraid template all set it) or the update button leaves it stopped. `./update.sh` = `git pull` + rebuild + recreate: `cd /mnt/user/appdata/weather-dash-src && ./update.sh`.
+**When the image itself must change:** only when `Dockerfile`, `launcher.py` or the base image change, because those are baked into the image. With the template, GitHub rebuilds the image and the Docker page shows **update ready**: click it. (With the old command-line setup, run `./update.sh`.) Changed Python packages (`requirements.txt`) are installed by the launcher at start (and put back on a rollback). The launcher only accepts versions that contain `app/updates.py`, so it can never update itself into a copy that can't update. The container needs a restart policy (`--restart unless-stopped`; `update.sh`, Compose and the Unraid template all set it) or the update button leaves it stopped. `./update.sh` = `git pull` + rebuild + recreate: `cd /mnt/user/appdata/weather-dash-src && ./update.sh`.
 
 **With Docker Compose** (if installed): `docker compose up -d --build` does the same thing using `docker-compose.yml`.
 
@@ -468,6 +470,9 @@ Ideas that fit this project. Agents: add new ones here, and suggest them to Zeke
 ## 12. Change log
 
 Newest first. **Add an entry for every push to `main`** (see the rules below).
+
+### 2026-12-06 · Unraid template
+- weather-dash now runs from an **Unraid template** (`unraid/weather-dash.xml`) instead of the command line, so the Docker page shows its version and autostart and can edit it. The template gained "Auto update" and "Extra settings file" (`/data/.env`) fields. See [7](#7-running-and-deploying).
 
 ### 2026-12-06 · Gemini 4 Hydrogen by default
 - **Professor's notes on the history charts:** under Temperature & dew point, Sea-level pressure, Wind and Rain, the forecaster reads the last 7 days and 24 hours and explains what the trend means for today, the next 3 days and the week. Same AI call; on/off and sentence count in Settings.

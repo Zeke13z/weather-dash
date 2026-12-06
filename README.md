@@ -42,7 +42,13 @@ Go to tempestwx.com, then **Settings → Data Authorizations → Create Token**.
 
 > The token in this repo's GitHub Actions secret (`Tempest_token`) can't be read by a container on your server. Give the token to the container directly, as shown below. It is never committed.
 
-### 2a. Unraid from this repo (recommended; `./update.sh` to update)
+### 2a. Unraid template (recommended)
+
+On every push to `main`, `.github/workflows/docker.yml` publishes `ghcr.io/zeke13z/weather-dash:latest`. The package must be public (GitHub → Packages → weather-dash → Package settings → Change visibility) so Unraid can download it. Copy `unraid/weather-dash.xml` to `/boot/config/plugins/dockerMan/templates-user/my-weather-dash.xml`, then go to **Docker → Add Container**, choose the template, and paste your token into the masked *Tempest token* field. Set the web port if 8080 is taken. Unraid then shows the version, the autostart switch and **update ready** when a new image is built, and the container still pulls the newest app code from GitHub on every start.
+
+### 2b. Unraid from the command line (`./update.sh`)
+
+Unraid shows a container made this way as "3rd Party": no version, no autostart switch, no Edit. Prefer the template above.
 
 From the Unraid terminal:
 
@@ -64,10 +70,6 @@ cd /mnt/user/appdata/weather-dash-src && ./update.sh
 After that, the container **updates itself**: every start or restart pulls the newest version from GitHub. From a phone, open ⚙ Settings → **Check for updates** → **Install update and restart**, or restart the container on the Unraid Docker page. `./update.sh` is only needed when the `Dockerfile` or `launcher.py` change. Turn self-updates off with `AUTO_UPDATE=false` or the setting on the Settings page.
 
 `update.sh` uses plain `docker`, because stock Unraid doesn't include Compose. History goes to `/mnt/user/appdata/weather-dash` (set `DATA_DIR` in `.env` to change it). If you have the *Docker Compose Manager* plugin, `docker compose up -d --build` works too.
-
-### 2b. Unraid template (pulls a prebuilt image)
-
-On every push to `main`, `.github/workflows/docker.yml` publishes `ghcr.io/zeke13z/weather-dash:latest`. Copy `unraid/weather-dash.xml` to `/boot/config/plugins/dockerMan/templates-user/`. Then go to **Docker → Add Container**, choose the template, and paste your token into the masked *Tempest token* field. Unraid's "check for updates" will pick up new builds. If the repo is private, either make the package public in GitHub → Packages, or run `docker login ghcr.io` on the server first.
 
 ### 2c. Anywhere else
 
