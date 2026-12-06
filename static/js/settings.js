@@ -191,12 +191,12 @@ async function showInsightStatus() {
     : st.busy ? "Asking the AI now…"
     : st.status === "offline" ? "Waiting: the station has no recent readings."
     : st.status === "limited" ? `Paused: ${st.limited}.`
-    : st.status === "pending" ? "Getting the first insight…"
+    : st.status === "pending" ? "Ready. The first insight is made when a home page is opened."
     : st.error && !st.stale ? `Last try failed: ${st.error}`
     : `Working. Last insight ${new Date(st.ts * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} from ${st.model || st.provider}${st.stale ? ` (latest refresh failed: ${st.error})` : ""}.`;
   if (msg) row.insertAdjacentHTML("beforeend", `<div id="ai-status" class="small" style="margin-top:4px">${esc(msg)}</div>`);
   // Still working (e.g. just after saving a key): check again shortly, so the line shows the real result.
-  if (st.busy || st.status === "pending") { clearTimeout(aiPoll); aiPoll = setTimeout(showInsightStatus, 5000); }
+  if (st.busy) { clearTimeout(aiPoll); aiPoll = setTimeout(showInsightStatus, 5000); }
 }
 
 function wire() {
