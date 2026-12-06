@@ -40,7 +40,7 @@ Go to tempestwx.com, then **Settings → Data Authorizations → Create Token**.
 
 > The token in this repo's GitHub Actions secret (`Tempest_token`) can't be read by a container on your server. Give the token to the container directly, as shown below. It is never committed.
 
-### 2a. Unraid with Docker Compose (builds from this repo; `git pull` to update)
+### 2a. Unraid from this repo (recommended; `./update.sh` to update)
 
 From the Unraid terminal:
 
@@ -50,17 +50,16 @@ git clone https://github.com/Zeke13z/weather-dash.git weather-dash-src
 cd weather-dash-src
 cp .env.example .env
 nano .env                       # paste TEMPEST_TOKEN=..., adjust CITIES/AIRPORTS if you like
-echo "DATA_DIR=/mnt/user/appdata/weather-dash" >> .env
-docker compose up -d --build
+./update.sh                     # builds the image and starts the container
 ```
 
-Open `http://<unraid-ip>:8080`. To update later:
+Open `http://<unraid-ip>:8080` (or the `PORT` you set in `.env` if 8080 is taken). To update later:
 
 ```bash
-cd /mnt/user/appdata/weather-dash-src && git pull && docker compose up -d --build
+cd /mnt/user/appdata/weather-dash-src && ./update.sh
 ```
 
-(The *Docker Compose Manager* plugin works too. Point it at this folder.)
+`update.sh` uses plain `docker`, because stock Unraid doesn't include Compose. History goes to `/mnt/user/appdata/weather-dash` (set `DATA_DIR` in `.env` to change it). If you have the *Docker Compose Manager* plugin, `docker compose up -d --build` works too.
 
 ### 2b. Unraid template (pulls a prebuilt image)
 

@@ -72,9 +72,10 @@ function renderTiles() {
   const rec = S.records || {};
   $("#tiles").innerHTML = `
     <div class="card tile"><h3>Wind</h3>${windDial(c.rapid?.wind_dir ?? c.wind_dir, c.rapid?.wind_kt ?? c.wind_kt, c.gust_kt)}
-      <div class="detail"><div><span>From</span><b id="wind-from">${cardinal(c.rapid?.wind_dir ?? c.wind_dir)} ${fmt.dir(c.rapid?.wind_dir ?? c.wind_dir)}</b></div>
-      <div><span>Avg / lull</span><b>${fmt.kt(c.wind_kt)} / ${fmt.kt(c.wind_lull_kt)} kt</b></div>
-      <div><span>${esc(c.beaufort_text)}</span><b>Bft ${c.beaufort}</b></div></div></div>
+      <div class="detail"><div><span>Now (3 s)</span><b id="wind-from">${cardinal(c.rapid?.wind_dir ?? c.wind_dir)} ${fmt.dir(c.rapid?.wind_dir ?? c.wind_dir)}</b></div>
+      <div><span>1-min avg</span><b>${cardinal(c.wind_dir)} ${fmt.dir(c.wind_dir)} · ${fmt.kt(c.wind_kt)} kt</b></div>
+      <div><span>${esc(c.beaufort_text)}</span><b>lull ${fmt.kt(c.wind_lull_kt)} · gust ${fmt.kt(c.gust_kt)}</b></div>
+</div></div>
     <div class="card tile"><h3>Feels like</h3><div class="value">${fmt.t(c.feels_f)}</div>
       <div class="detail"><div><span>Actual</span><b>${fmt.n(c.temp_f, 1)}°F</b></div>
       <div><span>Last hour</span><b class="${c.temp_trend_1h_f > 0.3 ? "trend-up" : c.temp_trend_1h_f < -0.3 ? "trend-down" : ""}">${fmt.signed(c.temp_trend_1h_f, 1)}°</b></div>
@@ -277,7 +278,7 @@ async function pushScene() {
   scene.setWind((r?.wind_kt ?? c.wind_kt ?? 0) / 1.943844, r?.wind_dir ?? c.wind_dir);
   $("#legend3d").innerHTML = `Looking south · sun ${Math.round(sun.elevation)}° el, ${Math.round(sun.azimuth)}° az<br>` +
     `Clouds ~${Math.round(state.cloud * 100)}%${measured != null ? " (from your solar sensor)" : " (model)"} · base ~${fmt.ft(c.cloud_base_ft)} ft AGL<br>` +
-    `Windsock: ${cardinal(c.wind_dir)} ${fmt.kt(c.wind_kt)} kt (full at 15 kt)`;
+    `Windsock follows the live 3-second wind (full at 15 kt)`;
 }
 
 // ---------- boot ----------
