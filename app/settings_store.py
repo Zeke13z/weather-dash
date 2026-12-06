@@ -61,6 +61,8 @@ FIELDS: list[dict[str, Any]] = [
      "min": 0, "max": 3650, "live": False, "help": "Past days fetched at startup (1 call per day). Takes effect on restart."},
     {"key": "use_websocket", "label": "Tempest WebSocket", "group": "Data", "type": "bool", "live": False,
      "help": "Live push from Tempest's servers. Takes effect on restart."},
+    {"key": "update_on_start", "label": "Update when the container starts", "group": "Software updates", "type": "bool",
+     "live": False, "help": "Each start or restart downloads the newest version from GitHub. Use \"Check for updates\" below to update now."},
     {"key": "use_udp", "label": "Hub UDP broadcast", "group": "Data", "type": "bool", "live": False,
      "help": "Live data straight from your hub on the LAN (needs host networking). Takes effect on restart."},
 ]

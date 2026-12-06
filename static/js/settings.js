@@ -217,6 +217,75 @@ function renderInfo(s) {
     </div>`;
 }
 
+// ---------- software updates ----------
+const shortSha = (sha) => (sha ? sha.slice(0, 7) : "");
+const when = (iso) => { const d = new Date(iso); return isNaN(d) ? "" : d.toLocaleString([], { dateStyle: "medium", timeStyle: "short" }); };
+
+async function renderUpdates(extra = "") {
+  const el = $("#updates");
+  let v;
+  try { v = await api("/api/update"); } catch { el.innerHTML = `<div class="faint">Version info unavailable.</div>`; return; }
+  const ver = v.sha ? `<b>${esc(shortSha(v.sha))}</b> · ${esc(v.message || "")} <span class="faint">(${esc(when(v.date))})</span>` : "<b>Built-in copy</b> <span class=\"faint\">(not yet updated from GitHub)</span>";
+  const canApply = v.managed && v.in_docker;
+  el.innerHTML = `<div class="small muted">Running</div><div>${ver}</div>
+    <div class="upd-actions"><button type="button" class="btn" id="upd-check">Check for updates</button>
+    ${canApply ? `<button type="button" class="btn" id="upd-restart">Restart now</button>` : ""}</div>
+    <div id="upd-result">${extra}</div>
+    ${canApply ? "" : `<div class="small faint">This copy isn't running in the self-updating container, so update it on the server with <code>./update.sh</code>.</div>`}`;
+  $("#upd-check").addEventListener("click", checkUpdates);
+  $("#upd-restart")?.addEventListener("click", () => applyUpdate(null, "Restarting"));
+}
+
+async function checkUpdates() {
+  const out = $("#upd-result");
+  out.innerHTML = `<div class="faint small">Asking GitHub…</div>`;
+  try {
+    const r = await fetch("/api/update/check", { method: "POST" });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(body.detail || `HTTP ${r.status}`);
+    if (!body.update_available) { out.innerHTML = `<div class="small good-text">You're up to date.</div>`; return; }
+    const canApply = body.running.managed && body.running.in_docker;
+    out.innerHTML = `<div class="upd-new"><b>New version ${esc(shortSha(body.latest.sha))}</b> <span class="faint">(${esc(when(body.latest.date))})</span>
+      <ul class="small">${(body.changes.length ? body.changes : [body.latest.message]).map((m) => `<li>${esc(m)}</li>`).join("")}</ul>
+      ${canApply ? `<button type="button" class="btn primary" id="upd-apply">Install update and restart</button>
+      <span class="small faint">Takes about a minute. The page reloads by itself.</span>` : ""}</div>`;
+    $("#upd-apply")?.addEventListener("click", () => applyUpdate(body.latest.sha, "Installing the update"));
+  } catch (e) {
+    out.innerHTML = `<div class="small warn-text">${esc(e.message)}</div>`;
+  }
+}
+
+async function applyUpdate(sha, label) {
+  const out = $("#upd-result");
+  const headers = { "Content-Type": "application/json" };
+  if (!$("#pw").hidden) headers["X-Settings-Password"] = $("#pw").value;
+  try {
+    const r = await fetch("/api/update/apply", { method: "POST", headers, body: JSON.stringify(sha ? { sha } : {}) });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(r.status === 401 ? "Enter the settings password in the bar at the bottom first" : body.detail || `HTTP ${r.status}`);
+  } catch (e) {
+    if (r401(e)) $("#savebar").hidden = false;
+    out.innerHTML = `<div class="small warn-text">${esc(e.message)}</div>`;
+    return;
+  }
+  const started = Date.now();
+  out.innerHTML = `<div class="small">${esc(label)}… <span id="upd-wait"></span></div>`;
+  const ok = async () => { try { return (await fetch("/healthz", { cache: "no-store" })).ok; } catch { return false; } };
+  const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+  let wentDown = false;
+  for (;;) {
+    await sleep(2000);
+    const secs = Math.round((Date.now() - started) / 1000);
+    $("#upd-wait").textContent = `${secs} s`;
+    const up = await ok();
+    if (!up) wentDown = true;
+    if (up && (wentDown || secs > 40)) break; // back up (or never noticed it go down)
+    if (secs > 300) { out.innerHTML = `<div class="small warn-text">It's taking longer than expected. Check the container on the Unraid Docker page.</div>`; return; }
+  }
+  location.reload();
+}
+const r401 = (e) => /password/i.test(e.message);
+
 async function loadInfo() { renderInfo(await api("/api/settings")); }
 
 async function boot() {
@@ -225,6 +294,7 @@ async function boot() {
   renderInfo(s);
   initTheme(s.info.station);
   render();
+  renderUpdates();
   $("#save").addEventListener("click", save);
   $("#discard").addEventListener("click", () => { draft = {}; render(); updateBar(); });
   window.addEventListener("beforeunload", (e) => { if (Object.keys(draft).length) e.preventDefault(); });
