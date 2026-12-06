@@ -52,8 +52,11 @@ function applyPreset(name) {
     if (!f) continue;
     if (same(v, f.value)) delete draft[k]; else draft[k] = v;
     delete badInputs[k];
+    // Update just these inputs, so anything half-typed elsewhere on the page stays as it is.
+    const el = $(`#f-${k}`);
+    if (!el) continue;
+    if (f.type === "bool") el.checked = !!v; else { el.value = v; el.classList.remove("bad"); }
   }
-  render();
 }
 function markCustom() {
   const pf = presetField();
@@ -321,6 +324,7 @@ function wire() {
   $$("[data-reset]").forEach((b) => b.addEventListener("click", () => {
     const f = fields.find((x) => x.key === b.dataset.reset);
     draft[f.key] = null;
+    if (presetKeys().includes(f.key)) markCustom();
     updateBar();
     render();
   }));

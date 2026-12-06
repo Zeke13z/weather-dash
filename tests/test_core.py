@@ -659,3 +659,41 @@ def test_ai_limits_presets_and_quota(tmp_path, monkeypatch):
     assert not ins.due("230220")
     assert insights.claude_cost("claude-haiku-5-5", 1_000_000, 0) == 0.10
     assert insights.claude_cost("claude-unknown-9", 0, 1_000_000) == 40.0  # unknown: priced high, to be safe
+
+
+def test_ai_limits_review_fixes(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from app import insights
+    from app.settings_store import SettingsStore
+    svc = _insight_service(str(tmp_path))
+    ins = svc.insights
+    svc.s.anthropic_api_key, svc.s.gemini_api_key = "a" * 30, ""
+    svc.s.ai_provider = "claude"
+
+    async def broken(key, model, f, system=None):
+        raise insights.InsightError("Claude rejected the API key")
+
+    monkeypatch.setattr(insights, "ask_claude", broken)
+    asyncio.run(ins.refresh("home"))
+    assert ins.usage.calls_today("claude") == 0  # a failed call doesn't use up the daily cap
+
+    # A pause is lifted by a new key; limit settings don't buy a new insight
+    ins.usage.block("claude", time.time() + 3600, "Claude credit balance is too low")
+    ins.cache["home"] = {"text": "x", "ts": time.time(), "tried": time.time(), "sig": ()}
+    ins.settings_changed({"ai_claude_daily_max", "ai_limit_preset"})
+    assert ins.usage.blocked("claude") and ins.cache["home"]["tried"] > 0
+    ins.settings_changed({"anthropic_api_key"})
+    assert not ins.usage.blocked("claude") and ins.cache["home"]["tried"] == 0
+
+    # Billing problems are recognised from the error body, not just any 429
+    exc = SimpleNamespace(body={"error": {"type": "invalid_request_error",
+                                          "message": "Your credit balance is too low to access the Anthropic API."}})
+    assert insights._claude_billing_problem(exc)
+    assert not insights._claude_billing_problem(SimpleNamespace(body={"error": {"type": "rate_limit_error",
+                                                                                "message": "Number of request tokens has exceeded your per-minute rate limit"}}))
+
+    # Saving just a preset fills in its limits on the server too
+    st = Settings()
+    store = SettingsStore(st, str(tmp_path / "p.db"))
+    store.update({"ai_limit_preset": "gemini-free"})
+    assert st.ai_gemini_daily_max == 18 and st.ai_refresh_minutes == 90 and st.ai_peers is False

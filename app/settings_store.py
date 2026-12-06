@@ -292,6 +292,10 @@ class SettingsStore:
         """Apply {key: value}; value None resets to the default. All-or-nothing.
         Returns (changed keys, restart_needed)."""
         cleaned: dict[str, Any] = {}
+        preset = changes.get("ai_limit_preset")
+        if isinstance(preset, str) and preset in LIMIT_PRESETS:
+            # A preset fills in any limit the same save doesn't set itself.
+            changes = {**LIMIT_PRESETS[preset]["values"], **changes}
         for k, raw in changes.items():
             cleaned[k] = None if raw is None else validate(k, raw)
         changed: set[str] = set()

@@ -372,6 +372,24 @@ def _clean(text: str) -> str:
     return text[:900]
 
 
+SPEND_PAUSE_S = 6 * 3600
+
+
+def _claude_billing_problem(exc) -> bool:
+    body = getattr(exc, "body", None)
+    err = body.get("error") if isinstance(body, dict) else None
+    text = (str(err.get("message", "")) if isinstance(err, dict) else str(getattr(exc, "message", ""))).lower()
+    etype = str(err.get("type", "")) if isinstance(err, dict) else ""
+    return etype == "billing_error" or "credit balance" in text or "spend limit" in text or "usage limit" in text
+
+
+def _retry_after(exc, default: float) -> float:
+    try:
+        return max(5.0, min(3600.0, float(exc.response.headers.get("retry-after"))))
+    except (AttributeError, TypeError, ValueError):
+        return default
+
+
 async def ask_claude(key: str, model: str, facts: dict, system: str = SYSTEM) -> tuple[str, str, float]:
     """Returns (text, model that actually answered: a declined request may be served by a fallback,
     estimated cost in US$)."""
@@ -396,26 +414,29 @@ async def ask_claude(key: str, model: str, facts: dict, system: str = SYSTEM) ->
     except anthropic.PermissionDeniedError:
         raise InsightError("this Claude API key can't use that model") from None
     except anthropic.RateLimitError as exc:
-        msg = str(getattr(exc, "message", "") or exc).lower()
-        if "spend" in msg or "credit" in msg or "billing" in msg or "monthly" in msg:
-            now = datetime.now(tz=timezone.utc)
-            first = (now.replace(day=1) + timedelta(days=32)).replace(day=1, hour=0, minute=5, second=0, microsecond=0)
-            raise QuotaError("Claude spend or credit limit reached", first.timestamp()) from None
-        raise QuotaError("Claude rate limit reached", time.time() + 120) from None
+        # A spend cap or empty credit balance: pause a few hours, then try again (topping up
+        # or changing the key in Settings lifts the pause right away). Otherwise a short pause.
+        if _claude_billing_problem(exc):
+            raise QuotaError("Claude spend limit or credit balance reached", time.time() + SPEND_PAUSE_S) from None
+        raise QuotaError("Claude rate limit reached", time.time() + _retry_after(exc, 120)) from None
     except anthropic.NotFoundError:
         raise InsightError(f"Claude doesn't offer the model '{model}' anymore; pick another in Settings") from None
     except anthropic.APIStatusError as exc:
+        if _claude_billing_problem(exc):  # "credit balance is too low" comes back as a 400
+            raise QuotaError("Claude credit balance is too low", time.time() + SPEND_PAUSE_S) from None
         raise InsightError(f"Claude API error {exc.status_code}") from None
     except anthropic.APIConnectionError:
         raise InsightError("couldn't reach the Claude API") from None
     finally:
         await client.close()
-    if resp.stop_reason == "refusal":
-        raise InsightError("Claude declined this request")
     used = getattr(resp, "model", None) or model
     u = getattr(resp, "usage", None)
     tokens_in = sum(getattr(u, k, 0) or 0 for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
     cost = claude_cost(used, tokens_in, getattr(u, "output_tokens", 0) or 0)
+    if resp.stop_reason == "refusal":
+        err = InsightError("Claude declined this request")
+        err.cost = cost  # billed all the same
+        raise err
     return _clean("".join(b.text for b in resp.content if b.type == "text")), used, cost
 
 
@@ -613,6 +634,12 @@ class Usage:
         self.data.setdefault(prov, {}).update(blocked_until=until, blocked_why=why)
         self._save()
 
+    def unblock(self, prov: str) -> None:
+        d = self.data.get(prov) or {}
+        if d.pop("blocked_until", None) is not None:
+            d.pop("blocked_why", None)
+            self._save()
+
     def blocked(self, prov: str, now: Optional[float] = None) -> Optional[str]:
         d = self.data.get(prov) or {}
         if (d.get("blocked_until") or 0) > (now or time.time()):
@@ -747,6 +774,19 @@ class Insights:
         self._early[key] = early
         return age >= MIN_GAP_S and now - seen[1] >= SETTLE_S and len(early) < self.svc.s.ai_early_max
 
+    def settings_changed(self, changed: set) -> None:
+        """React to a Settings save. A new key, model or provider order lifts a provider pause.
+        Limit settings only change what's allowed, so they don't buy a new insight."""
+        for prov in ("claude", "gemini"):
+            keys = {"anthropic_api_key", "ai_claude_model"} if prov == "claude" else {"gemini_api_key", "ai_gemini_model"}
+            if changed & (keys | {"ai_provider"}):
+                self.usage.unblock(prov)
+        content = {k for k in changed if (k.startswith("ai_") and k not in LIMIT_FIELDS and k != "ai_limit_preset")
+                   or k.endswith("_api_key") or k.startswith("units_")}
+        if content:
+            self.invalidate()
+        self.svc.publish("insight", {"station": "*"})
+
     def invalidate(self) -> None:
         """Settings changed (keys, provider, units): make the next check refresh."""
         self._gen += 1
@@ -777,13 +817,12 @@ class Insights:
             for prov in self.allowed():
                 try:
                     if prov == "claude":
-                        self.usage.record("claude")  # counted before the answer, so a slow call can't slip past a cap
                         text, model, cost = await ask_claude(s.anthropic_api_key, self.model_for("claude"), facts, system)
-                        self.usage.record_cost("claude", cost)
+                        self.usage.record("claude", cost)  # counted only when an answer came back
                     else:
                         model = self.model_for("gemini")
-                        self.usage.record("gemini")
                         text = await ask_gemini(self.svc.client, s.gemini_api_key, model, facts, system)
+                        self.usage.record("gemini")
                     text = _clean(text)
                 except QuotaError as exc:
                     self.usage.block(prov, exc.until, str(exc))
@@ -792,6 +831,8 @@ class Insights:
                     log.warning("AI insight for %s via %s: %s", key, prov, exc)
                     continue
                 except InsightError as exc:
+                    if getattr(exc, "cost", 0):
+                        self.usage.record_cost(prov, exc.cost)
                     name, msg = ("Claude" if prov == "claude" else "Gemini"), str(exc)
                     errors.append(msg if msg.startswith(name) else f"{name}: {msg}")
                     log.warning("AI insight for %s via %s failed: %s", key, prov, exc)

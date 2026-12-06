@@ -237,10 +237,8 @@ class Service:
             self.tasks = [t for t in self.tasks if not t.done()]
             self.tasks.append(asyncio.create_task(self._safe(self.peers_changed(refresh_models=True), "peers")))
         self._cache.pop("current", None)
-        if any((k.startswith("ai_") and k != "ai_refresh_minutes") or k.endswith("_api_key")
-               or k.startswith("units_") for k in changed):
-            self.insights.invalidate()  # picked up by the next minute's check
-            self.publish("insight", {"station": "*"})
+        if any(k.startswith("ai_") or k.endswith("_api_key") or k.startswith("units_") for k in changed):
+            self.insights.settings_changed(changed)  # picked up by the next minute's check
         if any(k.startswith("units_") for k in changed) or "map_base" in changed:
             self.publish("display", {"units": self.s.units(), "map_base": self.s.map_base})
         self.publish("alerts", self.alerts())
