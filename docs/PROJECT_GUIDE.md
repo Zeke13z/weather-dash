@@ -276,9 +276,9 @@ The full list with comments is in `.env.example`. The real token is also stored 
 
 It does **not** check on a timer; Zeke asked for updates only when he triggers them. Turn it off with the "Update when the container starts" setting (or `AUTO_UPDATE=false`).
 
-Safety net: a new version is "pending" until it has run for 60 seconds (`app/updates.py` then marks it "good"). If the container restarts before that (a crash loop), the launcher marks that commit "bad", goes back to the last good version, and won't try it again unless someone presses "Install update" for it. State lives in `/data/code/state.json`. The two newest good versions are kept.
+Safety net: a new version is "pending" until it has run for 60 seconds or shuts down cleanly (`app/updates.py` then marks it "good"). If the container starts again while a version is still pending (it crashed), the launcher marks that commit "bad", goes back to the last good version, and won't try it again unless someone presses "Install update" for it. State lives in `/data/code/state.json`. The two newest good versions are kept.
 
-**When you still need `./update.sh`:** only when `Dockerfile`, `launcher.py` or the base image change, because those are baked into the image. Changed Python packages (`requirements.txt`) are installed by the launcher at start. `./update.sh` = `git pull` + rebuild + recreate: `cd /mnt/user/appdata/weather-dash-src && ./update.sh`.
+**When you still need `./update.sh`:** only when `Dockerfile`, `launcher.py` or the base image change, because those are baked into the image. Changed Python packages (`requirements.txt`) are installed by the launcher at start (and put back on a rollback). The launcher only accepts versions that contain `app/updates.py`, so it can never update itself into a copy that can't update. The container needs a restart policy (`--restart unless-stopped`; `update.sh`, Compose and the Unraid template all set it) or the update button leaves it stopped. `./update.sh` = `git pull` + rebuild + recreate: `cd /mnt/user/appdata/weather-dash-src && ./update.sh`.
 
 **With Docker Compose** (if installed): `docker compose up -d --build` does the same thing using `docker-compose.yml`.
 
@@ -340,7 +340,7 @@ Open ⚙ Settings, go to "Alerts", change the number, and save.
 - **Lightning has no direction.** The Tempest sensor reports distance only, so the map draws rings, not dots.
 - **The GHCR image is private by default.** Make the package public or run `docker login ghcr.io` on Unraid before using the template.
 - **No login on the website.** It's meant for the home network only. The Settings page can be password-protected with `SETTINGS_PASSWORD`, but the rest is open. Don't expose it to the internet without a login in front of it (for example, Tailscale or a reverse proxy with authentication).
-- **Self-update trusts GitHub `main`.** Whatever is merged to `main` runs on the server at the next restart. Only merge reviewed code. The update button is protected by `SETTINGS_PASSWORD` when one is set; checking is open. A manual restart within 60 s of installing a new version counts as a crash and blocks that version (press "Install update" to retry it).
+- **Self-update trusts GitHub `main`.** Whatever is merged to `main` runs on the server at the next restart. Only merge reviewed code. The update button is protected by `SETTINGS_PASSWORD` when one is set; checking is open. A planned restart (the buttons, the Unraid Docker page, `docker restart`) marks the running version good; only a start that never shut down cleanly counts as a crash.
 - **Compare stations have no history.** Only live readings are kept (in memory). Their forecast is Open-Meteo's, not Tempest's, because Tempest only shares forecasts with a station's owner. Pressure is shown as altimeter setting so stations at different heights compare fairly.
 - **Time zones.** Pages use the browser's time zone, which is fine at home. Viewing from another time zone shifts the labels.
 

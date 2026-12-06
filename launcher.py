@@ -89,25 +89,41 @@ def download(commit: dict) -> Path:
         top = next((Path(tmp) / "x").iterdir())
         if not (top / "app" / "main.py").is_file() or not (top / "static").is_dir():
             raise RuntimeError("download doesn't look like weather-dash")
+        if not (top / "app" / "updates.py").is_file():
+            raise RuntimeError("that version can't update itself; keeping this one")
         write_json(top / ".version.json", commit)
         shutil.rmtree(dest, ignore_errors=True)
         shutil.move(str(top), dest)
     return dest
 
 
+# Which requirements.txt the container's packages match. Lives in the container
+# (not /data), so recreating the container resets it along with the packages.
+INSTALLED = BAKED / ".reqs-installed"
+
+
+def _hash(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes() if path.is_file() else b"").hexdigest()
+
+
 def ensure_requirements(code: Path) -> None:
-    """Install Python packages only if this version needs different ones than the image."""
-    want = (code / "requirements.txt").read_bytes() if (code / "requirements.txt").is_file() else b""
-    have = (BAKED / "requirements.txt").read_bytes() if (BAKED / "requirements.txt").is_file() else b""
-    if hashlib.sha256(want).digest() == hashlib.sha256(have).digest():
+    """Install Python packages when this version needs different ones than are installed
+    (also puts the image's packages back when rolling back after an update changed them)."""
+    want = _hash(code / "requirements.txt")
+    have = INSTALLED.read_text().strip() if INSTALLED.is_file() else _hash(BAKED / "requirements.txt")
+    if want == have:
         return
     log("This version needs different Python packages; installing them")
+    INSTALLED.unlink(missing_ok=True)  # a half-finished install must not look complete
     subprocess.run([sys.executable, "-m", "pip", "install", "--no-cache-dir", "-q", "-r",
                     str(code / "requirements.txt")], check=True, timeout=600)
+    INSTALLED.write_text(want)
 
 
 def choose() -> Path:
     CODE.mkdir(parents=True, exist_ok=True)
+    for leftover in CODE.glob("tmp*"):  # from a download that was interrupted
+        shutil.rmtree(leftover, ignore_errors=True)
     state = read_json(STATE, {})
     bad = state.get("bad", [])
     if state.get("pending"):
@@ -122,11 +138,12 @@ def choose() -> Path:
             sha = commit["sha"]
             if sha in bad and state.get("force") != sha:
                 log(f"Newest version {sha[:7]} failed before; staying on the current one")
-            elif sha != state.get("good"):
+            elif sha != state.get("good") or not (CODE / sha / "app" / "main.py").is_file():
                 log(f"Downloading update {sha[:7]}: {commit['message']}")
                 code = download(commit)
                 ensure_requirements(code)
                 state["pending"] = sha
+                state["bad"] = [b for b in state["bad"] if b != sha]
                 run_sha = sha
             else:
                 log(f"Up to date ({sha[:7]})")

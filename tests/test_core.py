@@ -298,3 +298,23 @@ def test_mark_good_later(monkeypatch, tmp_path):
     st = _json.loads(state_file.read_text())
     assert st["good"] == sha and st["pending"] is None and st["previous"] == "c" * 40
     assert not (tmp_path / ("d" * 40)).exists() and (tmp_path / ("c" * 40)).exists()
+
+
+def test_clean_exit_is_not_a_crash(monkeypatch, tmp_path):
+    import json as _json
+    from app import updates
+    sha = "e" * 40
+    state_file = tmp_path / "state.json"
+    state_file.write_text(_json.dumps({"good": "c" * 40, "pending": sha, "bad": []}))
+    monkeypatch.setenv("WEATHER_DASH_STATE", str(state_file))
+    monkeypatch.setattr(updates, "running", lambda: {"sha": sha})
+    updates.clean_exit()
+    st = _json.loads(state_file.read_text())
+    assert st["pending"] is None and st["good"] == sha and st["previous"] == "c" * 40
+
+
+def test_update_apply_needs_json():
+    from fastapi.testclient import TestClient
+    from app import main
+    r = TestClient(main.app).post("/api/update/apply")
+    assert r.status_code in (415, 422)

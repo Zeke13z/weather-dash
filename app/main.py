@@ -33,6 +33,7 @@ async def lifespan(app: FastAPI):
     good = asyncio.create_task(updates.mark_good_later())
     yield
     good.cancel()
+    updates.clean_exit()  # a planned restart, not a crash
     await svc.stop()
 
 
@@ -145,8 +146,11 @@ async def update_check():
 
 
 @app.post("/api/update/apply")
-async def update_apply(request: Request, body: dict = Body(default={})):
-    """Restart the container so the launcher installs the newest version."""
+async def update_apply(request: Request, body: dict = Body(...)):
+    """Restart the container so the launcher installs the newest version.
+    The JSON body is required so another web page can't trigger it with a plain form/no-cors post."""
+    if not request.headers.get("content-type", "").startswith("application/json"):
+        raise HTTPException(status_code=415, detail="Send JSON")
     _check_password(request)
     info = updates.running()
     if not (info["managed"] and info["in_docker"]):

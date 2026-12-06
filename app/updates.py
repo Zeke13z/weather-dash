@@ -96,6 +96,21 @@ async def check(client: httpx.AsyncClient) -> dict:
     return out
 
 
+def clean_exit() -> None:
+    """A planned shutdown isn't a crash: don't let the launcher blame the new version."""
+    path = _state_path()
+    sha = running()["sha"]
+    if not path or not sha:
+        return
+    state = _read(path)
+    if state.get("pending") == sha:
+        state["pending"] = None
+        state["good"] = state.get("good") or sha
+        if state["good"] != sha:
+            state["previous"], state["good"] = state["good"], sha
+        _write(path, state)
+
+
 def allow_retry(sha: str) -> None:
     """The user asked for this version explicitly: let the launcher try it even if it failed before."""
     path = _state_path()
