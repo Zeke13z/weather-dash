@@ -211,6 +211,8 @@ class Settings:
     ai_today_sentences: int = field(default_factory=lambda: min(6, max(1, _int("AI_TODAY_SENTENCES", 2))))
     ai_3day_sentences: int = field(default_factory=lambda: min(8, max(1, _int("AI_3DAY_SENTENCES", 3))))
     ai_note_sentences: int = field(default_factory=lambda: min(5, max(1, _int("AI_NOTE_SENTENCES", 2))))
+    ai_history_notes: bool = field(default_factory=lambda: _bool("AI_HISTORY_NOTES", True))
+    ai_history_sentences: int = field(default_factory=lambda: min(6, max(1, _int("AI_HISTORY_SENTENCES", 3))))
     ai_model_rolldown: bool = field(default_factory=lambda: _bool("AI_MODEL_ROLLDOWN", True))
     ai_refresh_minutes: int = field(default_factory=lambda: min(360, max(30, _int("AI_REFRESH_MINUTES", 60))))
     # Limits (Settings > AI limits). 0 = no limit.
@@ -222,7 +224,7 @@ class Settings:
     ai_early_max: int = field(default_factory=lambda: min(24, max(0, _int("AI_EARLY_MAX", 8))))
     ai_peers: bool = field(default_factory=lambda: _bool("AI_PEERS", True))
     ai_claude_model: str = field(default_factory=lambda: _model_id(_env("AI_CLAUDE_MODEL"), "claude-opus-5-5"))
-    ai_gemini_model: str = field(default_factory=lambda: _model_id(_env("AI_GEMINI_MODEL"), "gemini-flash-latest"))
+    ai_gemini_model: str = field(default_factory=lambda: _model_id(_env("AI_GEMINI_MODEL"), "gemini-4-hydrogen"))
     anthropic_api_key: str = field(default_factory=lambda: _env("ANTHROPIC_API_KEY"))
     gemini_api_key: str = field(default_factory=lambda: _env("GEMINI_API_KEY"))
 

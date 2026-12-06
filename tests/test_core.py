@@ -807,13 +807,13 @@ def test_model_rolldown_and_sentence_counts(tmp_path, monkeypatch):
 
     monkeypatch.setattr(insights, "ask_gemini", gemini)
     st = asyncio.run(svc.insights.refresh("home"))
-    assert calls == ["gemini-4-argon", "gemini-3.8-flash"] and st["model"] == "gemini-3.8-flash"
+    assert calls == ["gemini-4-argon", "gemini-4-carbon"] and st["model"] == "gemini-4-carbon"
     assert st["text"] == "From the backup model."
     # Next time the paused model is skipped without a call
     calls.clear()
     svc.insights.invalidate()
     asyncio.run(svc.insights.refresh("home"))
-    assert calls == ["gemini-3.8-flash"]
+    assert calls == ["gemini-4-carbon"]
     assert svc.insights.usage.summary()["gemini"]["paused_models"][0]["model"] == "gemini-4-argon"
     # Roll-down off: only the picked model, so Gemini counts as limited while it's paused
     svc.s.ai_model_rolldown = False
@@ -861,4 +861,67 @@ def test_rolldown_skips_model_the_key_cant_use(tmp_path, monkeypatch):
 
     monkeypatch.setattr(insights, "ask_gemini", gemini)
     st = asyncio.run(svc.insights.refresh("home"))
-    assert calls == ["gemini-4-argon", "gemini-3.8-flash"] and st["text"] == "Fine."
+    assert calls == ["gemini-4-argon", "gemini-4-carbon"] and st["text"] == "Fine."
+
+
+def test_gemini4_price_order_and_low_thinking():
+    import httpx
+    from app import insights
+    g4 = ["gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
+    # Hydrogen never rolls up to the pricier Neon; Argon goes down by price
+    assert insights.rolldown_chain("gemini", "gemini-4-hydrogen", g4) == ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
+    assert insights.rolldown_chain("gemini", "gemini-4-argon", g4) == [
+        "gemini-4-argon", "gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash"]
+    # Low thinking is asked for; a model that refuses it is asked again without
+    seen = []
+
+    def handler(req):
+        body = json.loads(req.content)
+        seen.append(body["generationConfig"].get("thinkingConfig"))
+        if body["generationConfig"].get("thinkingConfig"):
+            return httpx.Response(400, json={"error": {"message": "Thinking level is not supported for this model."}})
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "Ok."}]}}]})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            return await insights.ask_gemini(c, "k" * 30, "gemini-9-test", {"a": 1})
+
+    assert asyncio.run(run()) == "Ok." and seen == [{"thinkingLevel": "low"}, None]
+    assert not insights._gemini_low_thinking("gemini-2.5-flash")
+
+
+def test_hydrogen_variants_and_missing_default():
+    from app import insights
+    offered = ["gemini-flash-latest", "gemini-4-argon", "gemini-4-hydrogen-001", "gemini-3.8-flash", "gemini-3.6-flash",
+               "gemini-3.5-flash-lite"]
+    # a Hydrogen snapshot never rolls up to Argon
+    assert "gemini-4-argon" not in insights.rolldown_chain("gemini", "gemini-4-hydrogen-001", offered)
+    # a key without Hydrogen: the default is swapped for the newest Flash, and roll-down keeps the Flashes
+    assert insights.replacement("gemini-4-hydrogen", ["gemini-flash-latest", "gemini-4-argon", "gemini-3.8-flash"]) == "gemini-flash-latest"
+    assert insights.rolldown_chain("gemini", "gemini-4-hydrogen", offered[:2] + offered[3:]) == [
+        "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]
+    assert insights.replacement("claude-opus-4-8", ["claude-opus-5-5"]) == "claude-opus-5-5"
+
+
+def test_history_chart_notes(tmp_path, monkeypatch):
+    from app import insights
+    p = insights.system_prompt("100-200", 3, False, False, history=True, history_n=4)
+    assert '"history"' in p and '"temp_dew"' in p and "last_7_days" in p and "up to 4 sentences" in p
+    assert '"history"' not in insights.system_prompt("100-200", 3, True, True)
+    a = insights.parse_answer('{"insight": "A.", "history": {"pressure": "Falling 3 days.", "made_up": "x", "wind": 2}}', True)
+    assert a["history"] == {"pressure": "Falling 3 days."}
+
+    svc = _insight_service(str(tmp_path))
+    svc.s.gemini_api_key, svc.s.ai_provider = "g" * 30, "gemini"
+    seen = {}
+
+    async def gemini(client, key, model, f, system=None):
+        seen["facts"], seen["system"] = f, system
+        return '{"insight": "Steady.", "history": {"temp_dew": "Dew points up 10 degrees this week."}}'
+
+    monkeypatch.setattr(insights, "ask_gemini", gemini)
+    st = insights.public(asyncio.run(svc.insights.refresh("home")))
+    assert st["history"] == {"temp_dew": "Dew points up 10 degrees this week."}
+    assert "last_7_days" in seen["facts"] and '"history"' in seen["system"]
+    svc.s.ai_history_notes = False
+    assert "history" not in svc.insights.state("home")
