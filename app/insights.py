@@ -30,6 +30,9 @@ log = logging.getLogger("insights")
 
 MIN_GAP_S = 15 * 60  # fastest an early "something changed" refresh can happen
 RETRY_AFTER_ERROR_S = 10 * 60
+SETTLE_S = 10 * 60  # a changed picture must hold this long before it triggers an early refresh
+MAX_EARLY_PER_DAY = 8  # cap on early refreshes, so a jumpy day can't run up the bill
+STALE_OBS_S = 90 * 60  # don't pay for an insight on readings older than this (station offline)
 
 CLAUDE_MODELS = [
     ["claude-opus-5-5", "Claude Opus 5.5 (best reasoning)"],
@@ -48,7 +51,8 @@ SYSTEM = """You are the world's greatest weatherman: dual PhDs from Embry-Riddle
 and Meteorological Physics, decades of forecasting for pilots and for the public.
 
 You get a JSON snapshot from one personal weather station: current readings, how they have \
-changed over the last 24 hours, and the forecast for the next 72 hours. Write 1 to 3 sentences \
+changed over the last 24 hours (3-hour blocks: averages, peak gust and totals; the newest block may \
+be partial), and the forecast for the next 72 hours. Write 1 to 3 sentences \
 that explain WHY some of the data indicates a change (cite the specific readings: pressure \
 tendency, wind shift, dew point trend, lightning, instability and so on) and what that likely \
 means for the next 6 to 72 hours. Name the physical reason (for example a front, warm or cold \
@@ -93,7 +97,8 @@ class Fmt:
     def wind(self, kt):
         if kt is None:
             return None
-        return _num(kt * wx._WIND.get(self.u.get("wind", "kt"), 1.0))
+        u = self.u.get("wind", "kt")
+        return _num(kt * wx._WIND.get(u, 1.0), 1 if u == "m/s" else 0)
 
     def p(self, inhg, delta=False):
         if inhg is None:
@@ -113,7 +118,8 @@ class Fmt:
     def dist(self, sm):
         if sm is None:
             return None
-        return _num(sm * wx._DIST.get(self.u.get("distance", "SM"), 1.0))
+        v = sm * wx._DIST.get(self.u.get("distance", "SM"), 1.0)
+        return round(v, 2) if v < 3 else round(v, 1) if v < 10 else round(v)
 
     def ht(self, ft):
         if ft is None:
@@ -171,14 +177,15 @@ def build_facts(*, name: str, cur: Optional[dict], fc: dict, model_now: Optional
     hist = []
     for r in db.series(ts - 24 * 3600, ts, 3 * 3600):
         hist.append({
-            "time": datetime.fromtimestamp(r["t"], tz).strftime("%a %I %p"),
+            "from": datetime.fromtimestamp(r["t"], tz).strftime("%a %I %p"),
             "temperature": f.t(wx.c_to_f(r["temp_c"])), "dew_point": f.t(wx.c_to_f(r["dew_c"])),
             "sea_level_pressure": f.p(wx.mb_to_inhg(r["slp_mb"])),
-            "wind": f.wind(wx.ms_to_kt(r["wind_avg"])), "gust": f.wind(wx.ms_to_kt(r["wind_gust"])),
-            "rain": f.rain(wx.mm_to_in(r["rain_mm"])) or 0, "strikes": r["strikes"] or 0,
+            "wind": f.wind(wx.ms_to_kt(r["wind_avg"])),
+            "max_gust": f.wind(wx.ms_to_kt(r["wind_gust"])),
+            "rain_total": f.rain(wx.mm_to_in(r["rain_mm"])) or 0, "strikes_total": r["strikes"] or 0,
         })
     if hist:
-        facts["last_24h_every_3h"] = hist
+        facts["last_24h_3h_averages"] = hist
     # Wind direction 2-4 hours ago, as a vector mean so 350° and 10° average to 0°, not 180°.
     rows = db.conn.execute(
         "SELECT wind_dir d, wind_avg w FROM obs WHERE ts BETWEEN ? AND ? AND wind_avg > 0.5 AND wind_dir IS NOT NULL",
@@ -233,7 +240,7 @@ def signature(cur: Optional[dict], fc: dict) -> tuple:
     d3 = (cur.get("pressure_trend") or {}).get("d3h_inhg")
     p_band = None if d3 is None else (-2 if d3 <= -0.06 else -1 if d3 <= -0.02 else 1 if d3 >= 0.02 else 0)
     wd, w = cur.get("wind_dir"), cur.get("wind_kt") or 0
-    octant = None if wd is None or w < 4 else int(((wd + 22.5) % 360) // 45)
+    octant = None if wd is None or w < 8 else int(((wd + 22.5) % 360) // 45)  # light wind wanders
     light = (cur.get("lightning") or {}).get("count_1h") or 0
     raining = (cur.get("rain_rate_inhr") or 0) > 0.01
     pp = max([h.get("precip_prob") or 0 for h in (fc.get("hourly") or [])[:12]] or [0])
@@ -254,7 +261,8 @@ def _clean(text: str) -> str:
     return text[:900]
 
 
-async def ask_claude(key: str, model: str, facts: dict) -> str:
+async def ask_claude(key: str, model: str, facts: dict) -> tuple[str, str]:
+    """Returns (text, model that actually answered: a declined request may be served by a fallback)."""
     try:
         import anthropic
     except ImportError:
@@ -285,7 +293,7 @@ async def ask_claude(key: str, model: str, facts: dict) -> str:
         await client.close()
     if resp.stop_reason == "refusal":
         raise InsightError("Claude declined this request")
-    return _clean("".join(b.text for b in resp.content if b.type == "text"))
+    return _clean("".join(b.text for b in resp.content if b.type == "text")), getattr(resp, "model", None) or model
 
 
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -300,7 +308,8 @@ async def ask_gemini(client: httpx.AsyncClient, key: str, model: str, facts: dic
     try:
         # The key goes in a header, never in the URL, so it can't end up in a log line.
         r = await client.post(GEMINI_URL.format(model=model), json=body, timeout=90.0,
-                              headers={"x-goog-api-key": key, "content-type": "application/json"})
+                              headers={"x-goog-api-key": key, "content-type": "application/json"},
+                              follow_redirects=False)  # never carry the key header to another host
     except httpx.HTTPError:
         raise InsightError("couldn't reach the Gemini API") from None
     if r.status_code in (400, 401, 403):
@@ -335,6 +344,9 @@ class Insights:
         self.svc = svc
         self.cache: dict[str, dict] = {}
         self._busy: set[str] = set()
+        self._gen = 0  # bumped by invalidate(); a refresh started before that doesn't count as fresh
+        self._new_sig: dict[str, tuple] = {}  # key -> (changed signature, first seen)
+        self._early: dict[str, list[float]] = {}
 
     # Which providers to try, in order, given the setting and the keys present.
     def plan(self) -> list[str]:
@@ -351,9 +363,16 @@ class Insights:
         if not self.plan():
             return {"status": "no-key"}
         hit = self.cache.get(key)
+        offline = self._offline(key)
         if not hit:
-            return {"status": "pending"}
-        return {"status": "ok" if hit.get("text") else "error", **hit, "busy": key in self._busy}
+            return {"status": "offline" if offline else "pending", "busy": key in self._busy}
+        return {"status": "ok" if hit.get("text") else "error", **hit, "busy": key in self._busy,
+                "offline": offline}
+
+    def _offline(self, key: str) -> bool:
+        inp = self._inputs(key)
+        cur = inp and inp["cur"]
+        return bool(cur) and time.time() - cur["ts"] > STALE_OBS_S
 
     def _inputs(self, key: str):
         svc = self.svc
@@ -372,24 +391,35 @@ class Insights:
         if self.svc.s.ai_provider == "off" or not self.plan() or key in self._busy:
             return False
         now = now or time.time()
+        inp = self._inputs(key)
+        if not inp or not inp["cur"] or now - inp["cur"]["ts"] > STALE_OBS_S:
+            return False  # no readings yet, or the station is offline: don't pay for old news
         hit = self.cache.get(key)
         if not hit:
             return True
         age = now - hit["tried"]
-        if not hit.get("text"):
+        if hit.get("error"):
             return age >= RETRY_AFTER_ERROR_S
         if age >= self.svc.s.ai_refresh_minutes * 60:
             return True
-        if age >= MIN_GAP_S:
-            inp = self._inputs(key)
-            if inp and signature(inp["cur"], inp["fc"]) != hit.get("sig"):
-                return True
-        return False
+        sig = signature(inp["cur"], inp["fc"])
+        if sig == hit.get("sig"):
+            self._new_sig.pop(key, None)
+            return False
+        seen = self._new_sig.get(key)
+        if not seen or seen[0] != sig:
+            self._new_sig[key] = (sig, now)  # wait and see that the change holds
+            return False
+        early = [t for t in self._early.get(key, []) if now - t < 86400]
+        self._early[key] = early
+        return age >= MIN_GAP_S and now - seen[1] >= SETTLE_S and len(early) < MAX_EARLY_PER_DAY
 
     def invalidate(self) -> None:
         """Settings changed (keys, provider, units): make the next check refresh."""
+        self._gen += 1
         for v in self.cache.values():
             v["tried"] = 0
+            v.pop("error", None)
 
     async def refresh(self, key: str) -> dict:
         if key in self._busy:
@@ -401,14 +431,19 @@ class Insights:
         if facts is None:
             return {"status": "pending"}
         self._busy.add(key)
+        gen = self._gen
+        hit = self.cache.get(key)
+        if hit and hit.get("text") and not hit.get("error") and hit.get("sig") is not None \
+                and time.time() - hit["tried"] < self.svc.s.ai_refresh_minutes * 60:
+            self._early.setdefault(key, []).append(time.time())
+        self._new_sig.pop(key, None)
         s = self.svc.s
         errors = []
         try:
             for prov in self.plan():
                 try:
                     if prov == "claude":
-                        text = await ask_claude(s.anthropic_api_key, s.ai_claude_model, facts)
-                        model = s.ai_claude_model
+                        text, model = await ask_claude(s.anthropic_api_key, s.ai_claude_model, facts)
                     else:
                         text = await ask_gemini(self.svc.client, s.gemini_api_key, s.ai_gemini_model, facts)
                         model = s.ai_gemini_model
@@ -423,14 +458,17 @@ class Insights:
                     log.warning("AI insight for %s via %s failed: %s", key, prov, type(exc).__name__)
                     continue
                 now = time.time()
-                self.cache[key] = {"text": text, "provider": prov, "model": model, "ts": now, "tried": now,
+                # Settings changed while we waited: show this answer but refresh again right away.
+                tried = now if gen == self._gen else 0
+                self.cache[key] = {"text": text, "provider": prov, "model": model, "ts": now, "tried": tried,
                                    "obs_ts": inp["cur"]["ts"], "sig": signature(inp["cur"], inp["fc"]),
                                    "notes": errors}
                 break
             else:
                 prev = self.cache.get(key) or {}
                 # Keep showing the last good insight (marked old) when a refresh fails.
-                self.cache[key] = {**prev, "tried": time.time(), "error": "; ".join(errors) or "no provider"}
+                self.cache[key] = {**prev, "tried": time.time() if gen == self._gen else 0,
+                                   "error": "; ".join(errors) or "no provider"}
                 if not prev.get("text"):
                     self.cache[key].pop("text", None)
         finally:
@@ -443,7 +481,12 @@ class Insights:
         """Refresh in the background if due (used when someone opens a station's page)."""
         if self.due(key):
             self.svc.tasks = [t for t in self.svc.tasks if not t.done()]
-            self.svc.tasks.append(asyncio.create_task(self.refresh(key)))
+            self.svc.tasks.append(asyncio.create_task(self._kicked(key)))
+            self._busy.add(key)  # so the response that kicked it already says "busy"
+
+    async def _kicked(self, key: str) -> None:
+        self._busy.discard(key)
+        await self.refresh(key)
 
     async def tick(self) -> None:
         """Runs every minute: keeps your own station's insight fresh."""
@@ -453,7 +496,7 @@ class Insights:
 
 def public(st: dict) -> dict:
     """What the browser gets (no internal bookkeeping)."""
-    keep = ("status", "text", "provider", "model", "ts", "error", "busy")
+    keep = ("status", "text", "provider", "model", "ts", "error", "busy", "offline")
     out = {k: st[k] for k in keep if k in st}
     if "sig" in st or "tried" in st:
         out["stale"] = bool(st.get("error")) and bool(st.get("text"))

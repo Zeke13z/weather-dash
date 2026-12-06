@@ -485,7 +485,7 @@ def test_insight_facts_units_and_fallback(tmp_path, monkeypatch):
     assert facts["units"]["temperature"] == "°C" and facts["units"]["pressure"] == "hPa"
     assert abs(facts["now"]["temperature"] - 22) < 0.6  # Celsius, as chosen
     assert facts["now"]["pressure_change"]["last_3h"] < -1  # hPa, falling
-    assert facts["last_24h_every_3h"]
+    assert facts["last_24h_3h_averages"]
 
     calls = []
 
@@ -530,6 +530,17 @@ def test_insight_signature_triggers_early_refresh(tmp_path):
     ins.cache["home"] = {"text": "x", "ts": now, "tried": now - 20 * 60, "sig": sig}
     assert not ins.due("home")  # same picture, not yet an hour old
     ins.cache["home"]["sig"] = ("different",)
-    assert ins.due("home")  # changed and more than 15 minutes old
-    ins.cache["home"]["tried"] = now - 5 * 60
-    assert not ins.due("home")  # too soon even though it changed
+    assert not ins.due("home", now)  # changed: first sighting, wait to see it hold
+    assert not ins.due("home", now + 5 * 60)
+    assert ins.due("home", now + 11 * 60)  # held 10+ minutes, last try 15+ minutes ago
+    ins._early["home"] = [now] * insights.MAX_EARLY_PER_DAY
+    assert not ins.due("home", now + 11 * 60)  # daily cap on early refreshes
+    ins.cache["home"]["tried"] = now - 61 * 60
+    assert ins.due("home", now)  # the regular interval always applies
+    ins.cache["home"]["error"] = "Gemini rate limit"
+    ins.cache["home"]["tried"] = now - 11 * 60
+    assert ins.due("home", now)  # a failed refresh retries after 10 minutes
+    # Station offline: no paid call on old readings
+    svc.last_obs = [now - 3 * 3600] + svc.last_obs[1:]
+    svc._cache.clear()
+    assert not ins.due("home") and ins.state("home")["offline"]

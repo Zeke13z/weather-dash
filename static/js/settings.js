@@ -107,6 +107,7 @@ function render() {
   showInsightStatus();
 }
 
+let aiPoll;
 // Under the AI insight setting: is it working, and if not, why (e.g. a rejected key).
 async function showInsightStatus() {
   const row = $('[data-key="ai_provider"] .s-label');
@@ -116,10 +117,14 @@ async function showInsightStatus() {
   const old = $("#ai-status");
   if (old) old.remove();
   const msg = st.status === "off" ? "" : st.status === "no-key" ? "Not running: no API key saved yet."
-    : st.status === "pending" || st.busy ? "Getting the first insight…"
+    : st.busy ? "Asking the AI now…"
+    : st.status === "offline" ? "Waiting: the station has no recent readings."
+    : st.status === "pending" ? "Getting the first insight…"
     : st.error && !st.stale ? `Last try failed: ${st.error}`
     : `Working. Last insight ${new Date(st.ts * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} from ${st.model || st.provider}${st.stale ? ` (latest refresh failed: ${st.error})` : ""}.`;
   if (msg) row.insertAdjacentHTML("beforeend", `<div id="ai-status" class="small" style="margin-top:4px">${esc(msg)}</div>`);
+  // Still working (e.g. just after saving a key): check again shortly, so the line shows the real result.
+  if (st.busy || st.status === "pending") { clearTimeout(aiPoll); aiPoll = setTimeout(showInsightStatus, 5000); }
 }
 
 function wire() {

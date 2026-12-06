@@ -20,7 +20,7 @@ from .service import Service
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 # httpx logs every request URL at INFO, and Tempest REST URLs carry the token.
-for _name in ("httpx", "httpcore", "websockets"):
+for _name in ("httpx", "httpcore", "httpx2", "websockets"):
     logging.getLogger(_name).setLevel(logging.WARNING)
 STATIC = Path(__file__).resolve().parent.parent / "static"
 
