@@ -697,3 +697,36 @@ def test_ai_limits_review_fixes(tmp_path, monkeypatch):
     store = SettingsStore(st, str(tmp_path / "p.db"))
     store.update({"ai_limit_preset": "gemini-free"})
     assert st.ai_gemini_daily_max == 18 and st.ai_refresh_minutes == 90 and st.ai_peers is False
+
+
+def test_ai_only_while_someone_is_looking(tmp_path, monkeypatch):
+    from app import insights, main
+    svc = _insight_service(str(tmp_path))
+    svc.s.gemini_api_key, svc.s.ai_provider = "g" * 30, "gemini"
+    calls = []
+
+    async def gemini(client, key, model, f, system=None):
+        calls.append(1)
+        return "Falling pressure."
+
+    monkeypatch.setattr(insights, "ask_gemini", gemini)
+    monkeypatch.setattr(insights.Insights, "check_models", lambda self, force=False: asyncio.sleep(0))
+    # The background minute check makes nothing while "Only while someone is looking" is on
+    assert svc.s.ai_viewers_only
+    asyncio.run(svc.insights.tick())
+    assert calls == []
+    svc.s.ai_viewers_only = False
+    asyncio.run(svc.insights.tick())
+    assert calls == [1]
+    # /api/insight only starts one when a page says someone is viewing (view=1)
+    svc.s.ai_viewers_only = True
+    svc.insights.invalidate()
+    monkeypatch.setattr(main, "svc", svc)
+    kicked = []
+    monkeypatch.setattr(svc.insights, "kick", lambda key: kicked.append(key))
+    from fastapi.routing import APIRoute
+    route = next(r for r in main.app.routes if isinstance(r, APIRoute) and r.path == "/api/insight")
+    asyncio.run(route.endpoint(station="home", view=False))
+    assert kicked == []
+    asyncio.run(route.endpoint(station="home", view=True))
+    assert kicked == ["home"]

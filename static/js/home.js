@@ -13,11 +13,14 @@ let wmap = null;
 // ---------- AI insight ----------
 const AI_NAMES = { "claude-opus-5-5": "Claude Opus 5.5", "claude-sonnet-5-5": "Claude Sonnet 5.5", "claude-haiku-5-5": "Claude Haiku 5.5" };
 let aiSeq = 0;
+// Asking with view=1 tells the server someone is reading, which is the only time it makes a new
+// insight (when "Only while someone is looking" is on). A hidden tab doesn't ask.
 async function loadInsight(pushed) {
   const seq = ++aiSeq;
   let st = pushed;
   if (!st) {
-    try { st = await api(q("/api/insight")); } catch { return; }
+    if (document.visibilityState === "hidden") return;
+    try { st = await api(q("/api/insight?view=1")); } catch { return; }
     if (seq !== aiSeq) return;
   }
   renderInsight(st);
@@ -466,7 +469,8 @@ async function boot() {
     airports: (a) => { S.airports = a; wmap?.drawPlaces(S.places, a); },
   };
   loadInsight();
-  setInterval(() => loadInsight(), 10 * 60 * 1000);
+  setInterval(() => loadInsight(), 5 * 60 * 1000);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") loadInsight(); });
   connectStream(PEER ? {
     ...common,
     station: (e) => { if (String(e.id) === VIEW) { refreshPeer(); loadWindTrace(); } },

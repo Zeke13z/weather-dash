@@ -209,6 +209,7 @@ class Settings:
     ai_refresh_minutes: int = field(default_factory=lambda: min(360, max(30, _int("AI_REFRESH_MINUTES", 60))))
     # Limits (Settings > AI limits). 0 = no limit.
     ai_limit_preset: str = field(default_factory=lambda: _choice("AI_LIMIT_PRESET", "custom", UNIT_CHOICES["ai_limit_preset"]))
+    ai_viewers_only: bool = field(default_factory=lambda: _bool("AI_VIEWERS_ONLY", True))
     ai_gemini_daily_max: int = field(default_factory=lambda: min(10000, max(0, _int("AI_GEMINI_DAILY_MAX", 0))))
     ai_claude_daily_max: int = field(default_factory=lambda: min(10000, max(0, _int("AI_CLAUDE_DAILY_MAX", 0))))
     ai_claude_monthly_usd: float = field(default_factory=lambda: min(1000.0, max(0.0, _float("AI_CLAUDE_MONTHLY_USD", 0))))

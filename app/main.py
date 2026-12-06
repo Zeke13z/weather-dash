@@ -211,11 +211,13 @@ async def bootstrap(station: str = STATION_Q):
 
 
 @app.get("/api/insight")
-async def insight(station: str = STATION_Q):
-    """The AI weather insight for a station (cached; refreshed in the background when due)."""
+async def insight(station: str = STATION_Q, view: bool = False):
+    """The AI weather insight for a station (cached). view=true means someone is looking at it
+    (an open, visible home page): only then is a new one made when due."""
     from .insights import public
     pick = _Pick(station)
-    svc.insights.kick(pick.key)
+    if view:
+        svc.insights.kick(pick.key)
     return {"station": pick.key, **public(svc.insights.state(pick.key))}
 
 

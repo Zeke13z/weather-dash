@@ -70,6 +70,8 @@ FIELDS: list[dict[str, Any]] = [
     {"key": "ai_limit_preset", "label": "Limits preset", "group": "AI limits", "type": "choice", "live": True,
      "choices": LIMIT_PRESET_CHOICES, "presets": {k: v["values"] for k, v in LIMIT_PRESETS.items()},
      "help": "Picking one fills in the limits below; change any of them to make your own. Gemini's free tier allows only about 20 requests a day per model (Google changes it; see aistudio.google.com > Usage). If Google or Anthropic says a quota is used up, the app pauses that provider until it resets and uses the other one."},
+    {"key": "ai_viewers_only", "label": "Only while someone is looking", "group": "AI limits", "type": "bool", "live": True,
+     "help": "On: a new insight is made only while a home page is open and visible on some screen, so nothing is spent when nobody's reading. Off: your station's insight stays fresh around the clock."},
     {"key": "ai_refresh_minutes", "label": "Insight refresh (min)", "group": "AI limits", "type": "int",
      "min": 30, "max": 360, "live": True,
      "help": "A new insight at least this often (each station being viewed)."},

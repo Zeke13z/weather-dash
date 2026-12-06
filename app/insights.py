@@ -134,23 +134,23 @@ def claude_cost(model: str, in_tokens: int, out_tokens: int) -> float:
 # per model and changes often (December 2025: about 20 requests a day for Flash models, 5 a
 # minute); Google only shows the current numbers in AI Studio. The app also learns from Google's
 # "quota used up" answer and pauses Gemini until the quota resets (midnight Pacific).
-LIMIT_FIELDS = ("ai_gemini_daily_max", "ai_claude_daily_max", "ai_claude_monthly_usd", "ai_refresh_minutes",
+LIMIT_FIELDS = ("ai_viewers_only", "ai_gemini_daily_max", "ai_claude_daily_max", "ai_claude_monthly_usd", "ai_refresh_minutes",
                 "ai_early_max", "ai_peers")
 LIMIT_PRESETS = {
     "gemini-free": {"label": "Gemini free tier (about 20 requests a day)",
-                    "values": {"ai_gemini_daily_max": 18, "ai_claude_daily_max": 0, "ai_claude_monthly_usd": 0,
+                    "values": {"ai_viewers_only": True, "ai_gemini_daily_max": 18, "ai_claude_daily_max": 0, "ai_claude_monthly_usd": 0,
                                "ai_refresh_minutes": 90, "ai_early_max": 2, "ai_peers": False}},
     "claude-5": {"label": "Claude, about $5 a month",
-                 "values": {"ai_gemini_daily_max": 0, "ai_claude_daily_max": 0, "ai_claude_monthly_usd": 5,
+                 "values": {"ai_viewers_only": True, "ai_gemini_daily_max": 0, "ai_claude_daily_max": 0, "ai_claude_monthly_usd": 5,
                             "ai_refresh_minutes": 60, "ai_early_max": 8, "ai_peers": True}},
     "claude-15": {"label": "Claude, about $15 a month",
-                  "values": {"ai_gemini_daily_max": 0, "ai_claude_daily_max": 0, "ai_claude_monthly_usd": 15,
+                  "values": {"ai_viewers_only": True, "ai_gemini_daily_max": 0, "ai_claude_daily_max": 0, "ai_claude_monthly_usd": 15,
                              "ai_refresh_minutes": 60, "ai_early_max": 8, "ai_peers": True}},
     "frugal": {"label": "Frugal: a few insights a day on any provider",
-               "values": {"ai_gemini_daily_max": 8, "ai_claude_daily_max": 8, "ai_claude_monthly_usd": 2,
+               "values": {"ai_viewers_only": True, "ai_gemini_daily_max": 8, "ai_claude_daily_max": 8, "ai_claude_monthly_usd": 2,
                           "ai_refresh_minutes": 180, "ai_early_max": 2, "ai_peers": False}},
     "none": {"label": "No extra limits (just the refresh interval)",
-             "values": {"ai_gemini_daily_max": 0, "ai_claude_daily_max": 0, "ai_claude_monthly_usd": 0,
+             "values": {"ai_viewers_only": False, "ai_gemini_daily_max": 0, "ai_claude_daily_max": 0, "ai_claude_monthly_usd": 0,
                         "ai_refresh_minutes": 60, "ai_early_max": 8, "ai_peers": True}},
 }
 LIMIT_PRESET_CHOICES = [["custom", "Custom (set the limits below)"]] + [[k, v["label"]] for k, v in LIMIT_PRESETS.items()]
@@ -927,10 +927,12 @@ class Insights:
         return self.model_lists()
 
     async def tick(self) -> None:
-        """Runs every minute: keeps the model lists (daily) and your own station's insight fresh."""
+        """Runs every minute: keeps the model lists fresh (daily, free). Your own station's insight
+        is refreshed here only when "Only while someone is looking" is off; otherwise only an open,
+        visible home page asks for one (kick() from /api/insight?view=1)."""
         if self.svc.s.ai_show and self.plan():
             await self.check_models()
-        if self.due("home"):
+        if not self.svc.s.ai_viewers_only and self.due("home"):
             await self.refresh("home")
 
 
