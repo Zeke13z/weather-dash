@@ -21,7 +21,7 @@ _ANY_ID = re.compile(r"(?<!\d)(\d{1,9})(?!\d)")
 
 
 def parse_station_ref(text: str) -> Optional[int]:
-    """'230220', 'https://tempestwx.com/station/230220/' or 'tempestwx.com/station/230220/grid' -> 230220."""
+    """'123456', 'https://tempestwx.com/station/123456/' or 'tempestwx.com/station/123456/grid' -> 123456."""
     text = (text or "").strip()
     if not text:
         return None

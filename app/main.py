@@ -117,7 +117,7 @@ async def tempest_station(q: str = Query(..., min_length=1, max_length=200)):
     from .peers import parse_station_ref
     sid = parse_station_ref(q)
     if not sid:
-        raise HTTPException(status_code=400, detail="Paste a station number like 230220 or a tempestwx.com/station/… link")
+        raise HTTPException(status_code=400, detail="Paste a station number like 123456 or a tempestwx.com/station/… link")
     if sid == svc.station.station_id:
         raise HTTPException(status_code=400, detail="That's your own station")
     try:
