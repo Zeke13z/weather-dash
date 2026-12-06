@@ -115,7 +115,7 @@ function render() {
           </div>`).join("")}
       </div></section>`).join("");
   wire();
-  $$("[data-models-refresh]").forEach((b) => b.addEventListener("click", () => { b.textContent = "Checking…"; loadModels(true); }));
+  wireModelRefresh(document);
   showInsightStatus();
 }
 
@@ -123,7 +123,17 @@ let aiPoll;
 let aiModels = null; // {claude: {models, source, checked, error, chosen_offered, using}, gemini: {...}}
 async function loadModels(refresh = false) {
   try { aiModels = await api(`/api/ai-models${refresh ? "?refresh=true" : ""}`); } catch { return; }
-  render();
+  // Redraw only the two model rows, so nothing half-typed elsewhere on the page is lost.
+  for (const f of fields.filter((x) => x.type === "model")) {
+    const box = $(`[data-key="${f.key}"] .s-input`);
+    if (!box) continue;
+    box.innerHTML = input(f);
+    $(`#f-${f.key}`).addEventListener("change", (e) => setDraft(f, e.target.value));
+    wireModelRefresh(box);
+  }
+}
+function wireModelRefresh(root) {
+  root.querySelectorAll("[data-models-refresh]").forEach((b) => b.addEventListener("click", () => { b.textContent = "Checking…"; loadModels(true); }));
 }
 // Under the AI insight setting: is it working, and if not, why (e.g. a rejected key).
 async function showInsightStatus() {

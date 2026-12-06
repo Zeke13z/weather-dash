@@ -240,6 +240,10 @@ class SettingsStore:
                 want_secret = path == self.secrets_path
                 saved.update({k: v for k, v in got.items()
                               if k in BY_KEY and (BY_KEY[k]["type"] == "secret") == want_secret})
+        migrate = saved.get("ai_provider") == "off"  # before "Show the AI forecaster" existed
+        if migrate:
+            saved.pop("ai_provider")
+            saved.setdefault("ai_show", False)
         for k, v in saved.items():
             if k in BY_KEY:
                 try:
@@ -248,6 +252,11 @@ class SettingsStore:
                     continue
                 self.overrides[k] = val
                 setattr(settings, k, val)
+        if migrate:
+            try:
+                self._save()
+            except OSError as exc:
+                log.warning("Couldn't update %s: %s", self.path, type(exc).__name__)
 
     def view(self) -> list[dict]:
         out = []

@@ -577,3 +577,18 @@ def test_model_lists_and_retired_model(tmp_path, monkeypatch):
     # Prompt follows the level and length settings
     p = insights.system_prompt("pro", "1")
     assert "exactly 1 sentence" in p and "no definitions" in p
+
+
+def test_model_matching_and_off_migration(tmp_path):
+    from app import insights
+    from app.settings_store import SettingsStore
+    # No same-family model: keep the chosen one rather than jump to a pricier kind
+    assert insights.replacement("claude-haiku-4-5", ["claude-opus-5-5", "claude-sonnet-5-5"]) is None
+    # Dated snapshots count as the same model
+    assert insights.is_offered("claude-opus-4-5", ["claude-opus-5-5-20261101", "claude-opus-4-5-20251101"])
+    (tmp_path / "settings.json").write_text('{"ai_provider": "off"}')
+    s = Settings()
+    s.ai_show = True
+    SettingsStore(s, str(tmp_path / "m.db"))
+    assert s.ai_show is False and s.ai_provider in ("claude-first", "gemini-first", "claude", "gemini")
+    assert json.loads((tmp_path / "settings.json").read_text()) == {"ai_show": False}

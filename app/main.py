@@ -223,7 +223,7 @@ async def insight(station: str = STATION_Q):
 async def ai_models(refresh: bool = False):
     """Claude and Gemini models the saved keys can use (live from each provider, cached a day).
     refresh=true re-checks now (at most once a minute)."""
-    if refresh:
+    if refresh and settings.ai_show:  # hidden means no calls to the AI providers at all
         return await svc.insights.check_models(force=True)
     return svc.insights.model_lists()
 

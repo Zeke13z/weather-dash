@@ -288,7 +288,7 @@ def signature(cur: Optional[dict], fc: dict) -> tuple:
 
 def _prompt(facts: dict) -> str:
     return ("Station snapshot (JSON):\n" + json.dumps(facts, separators=(",", ":"), default=str)
-            + "\n\nWrite the insight now: 1 to 3 sentences.")
+            + "\n\nWrite the insight now.")
 
 
 def _clean(text: str) -> str:
@@ -435,8 +435,9 @@ async def list_gemini_models(client: httpx.AsyncClient, key: str) -> list[list[s
     # The "latest" aliases first, then stable before preview, newest version first.
     def rank(item):
         mid = item[0]
-        return (0 if mid.endswith("-latest") else 1, 1 if ("preview" in mid or "exp" in mid) else 0,
-                [-int(x) if x.isdigit() else 0 for x in mid.replace("gemini-", "").split("-")[0].split(".")])
+        ver = [int(x) if x.isdigit() else 0 for x in mid.replace("gemini-", "").split("-")[0].split(".")]
+        major, minor = (ver + [0, 0])[:2]
+        return (0 if mid.endswith("-latest") else 1, 1 if ("preview" in mid or "exp" in mid) else 0, -major, -minor)
     out.sort(key=rank)
     return out
 
@@ -449,13 +450,21 @@ def _key_id(key: str) -> str:
 _FAMILIES = ("opus", "sonnet", "haiku", "fable", "flash-lite", "flash", "pro")
 
 
+def is_offered(model: str, offered: list[str]) -> bool:
+    """True when the list has this id, or a dated snapshot of it (or it is a snapshot of a listed alias)."""
+    return any(m == model or m.startswith(model + "-") or model.startswith(m + "-") for m in offered)
+
+
 def replacement(model: str, offered: list[str]) -> Optional[str]:
-    """The newest offered model of the same family (opus, flash...), or None."""
+    """The newest offered model of the same family (opus, flash...). None when there is no
+    same-family model: then the chosen one is kept, never swapped for a pricier kind."""
     fam = next((f for f in _FAMILIES if f in model), None)
+    if not fam:
+        return None
     for mid in offered:
-        if fam and fam in mid and not (fam == "flash" and "flash-lite" in mid):
+        if fam in mid and not (fam == "flash" and "flash-lite" in mid):
             return mid
-    return offered[0] if offered else None
+    return None
 
 
 # ---- the engine ------------------------------------------------------------
@@ -624,7 +633,7 @@ class Insights:
         chosen = s.ai_claude_model if provider == "claude" else s.ai_gemini_model
         info = self.models.get(provider) or {}
         offered = [m[0] for m in info.get("models") or []]
-        if info.get("source") != "live" or not offered or chosen in offered:
+        if info.get("source") != "live" or not offered or is_offered(chosen, offered):
             return chosen
         return replacement(chosen, offered) or chosen
 
@@ -639,7 +648,7 @@ class Insights:
             ids = [m[0] for m in models]
             out[prov] = {"models": models, "source": "live" if live else "built-in",
                          "checked": info.get("checked"), "error": info.get("error"),
-                         "chosen": chosen, "chosen_offered": chosen in ids or not live,
+                         "chosen": chosen, "chosen_offered": not live or is_offered(chosen, ids),
                          "using": self.model_for(prov)}
         return out
 
