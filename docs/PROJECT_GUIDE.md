@@ -2,6 +2,8 @@
 
 This is the master lookup file for anyone, human or AI, who works on this project. It explains what is built, where everything lives, and how to change it safely.
 
+**Why things are the way they are** (the owner's preferences, design decisions and known traps) is in [DESIGN_NOTES.md](DESIGN_NOTES.md). Read it before changing how something works.
+
 **AI agents:** read the "Quick index" first, then open only the section you need. That saves time and tokens. You must keep this file up to date. See [Rules for every change](#rules-for-every-change).
 
 ---
@@ -10,6 +12,7 @@ This is the master lookup file for anyone, human or AI, who works on this projec
 
 | I need to... | Go to |
 |---|---|
+| Know why something was built this way, or what the owner prefers | [DESIGN_NOTES.md](DESIGN_NOTES.md) |
 | Look up a technical word | [Glossary](#glossary) |
 | Understand what the app is | [1. What this project is](#1-what-this-project-is) |
 | Find which file does what | [2. Code](#2-code) |
@@ -435,9 +438,8 @@ Open ⚙ Settings, go to "Alerts", change the number, and save.
 
 ## 10. Known gaps and decisions
 
-- **Not yet run against the real APIs.** The first build happened in a sandbox that couldn't reach Tempest, Open-Meteo, AWC or NWS, or run Docker. Expect small fixes on the first real run.
 - **Lightning has no direction.** The Tempest sensor reports distance only, so the map draws rings, not dots.
-- **The GHCR image is private by default.** Make the package public or run `docker login ghcr.io` on Unraid before using the template.
+- **The GHCR image must stay public.** The Unraid template pulls `ghcr.io/zeke13z/weather-dash` without logging in. If the package is ever made private, run `docker login ghcr.io` on the server first.
 - **No login on the website.** It's meant for the home network only. The Settings page can be password-protected with `SETTINGS_PASSWORD`, but the rest is open. Don't expose it to the internet without a login in front of it (for example, Tailscale or a reverse proxy with authentication).
 - **Self-update trusts GitHub `main`.** Whatever is merged to `main` runs on the server at the next restart. Only merge reviewed code. The update button is protected by `SETTINGS_PASSWORD` when one is set; checking is open. A planned restart (the buttons, the Unraid Docker page, `docker restart`) marks the running version good; only a start that never shut down cleanly counts as a crash.
 - **Added stations' history starts when they're added.** Their readings are saved from then on (in `peers/<number>.db`), but Tempest won't share their past. Their forecast is Open-Meteo's, not Tempest's, because Tempest only shares forecasts with a station's owner. Pressure is shown as altimeter setting so stations at different heights compare fairly.
@@ -471,6 +473,13 @@ Ideas that fit this project. Agents: add new ones here, and suggest them to the 
 ## 12. Change log
 
 Newest first. **Add an entry for every push to `main`** (see the rules below).
+
+### 2026-12-06 · Design notes
+- Added [DESIGN_NOTES.md](DESIGN_NOTES.md): the owner's preferences, why the code and deployment are shaped this way, and traps to avoid. Keep it current like this guide (rule 10).
+- Removed two stale entries from Known gaps (the app now runs against the real APIs, and the image is public).
+
+### 2026-12-06 · Claude session links removed
+- Every commit message on `main` was rewritten to drop `Claude-Session:` links, and PR descriptions were cleaned. New rule: never add them again (rule 9).
 
 ### 2026-12-06 · Privacy sweep
 - Removed personal details from the repo: the home server's LAN address, the owner's and family members' names in the guide, and a real nearby station number in tests and examples (now `123456`). No tokens, keys or emails were ever committed. Keep it that way: examples use made-up station numbers and `<server-ip>`.
@@ -553,3 +562,5 @@ Every agent or person who changes this repo must follow these:
 6. **Keep it short.** Link to files instead of pasting code.
 7. **No secrets.** Never put tokens or passwords in this file or anywhere in the repo.
 8. **Check the AI model lists on every update.** The Settings page gets its model lists live from Anthropic and Google, but `CLAUDE_MODELS` and `GEMINI_MODELS` in `app/insights.py` are the built-in backup. On every update, compare them with the providers' current model pages, add new models, remove retired ones, and update the "Last checked" date in that file (the owner's request, 2026-12-06).
+9. **No Claude session links.** Commits, PR descriptions and comments must not contain `Claude-Session:` trailers or claude.ai session/project links. The repo is public and those links are private. (Removed from all history on 2026-12-06 at the owner's request.)
+10. **Keep the design notes.** When you make a decision the code can't explain, learn an owner preference, or hit a trap the next person would hit, add a short dated note to [DESIGN_NOTES.md](DESIGN_NOTES.md). Remove notes that stop being true.
