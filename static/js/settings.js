@@ -95,8 +95,10 @@ function input(f) {
       : info.source === "live" ? `Live list from ${f.provider === "claude" ? "Anthropic" : "Google"}, checked ${new Date(info.checked * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}.`
       : `Built-in list${info.error ? ` (${info.error})` : " (save an API key to get the live list)"}.`;
     const warn = info && !info.chosen_offered ? ` <b>Your pick isn't offered anymore; using ${esc(info.using)} until you choose.</b>` : "";
+    const chain = info?.chain?.length > 1 ? `<br>On rate limits it rolls down to: ${info.chain.slice(1).map(esc).join(", ")}.` : "";
+    const other = info?.not_text?.length ? `<br>Also on your key, but not usable for text answers here: ${info.not_text.map(esc).join(", ")}.` : "";
     return `<select class="in" id="${id}">${opts.map(([m, label]) => `<option value="${esc(m)}" ${m === v ? "selected" : ""}>${esc(label)}${label !== m ? ` · ${esc(m)}` : ""}</option>`).join("")}</select>
-      <div class="faint small" style="margin-top:4px">${esc(note)}${warn} <button type="button" class="link" data-models-refresh>Check for new models</button></div>`;
+      <div class="faint small" style="margin-top:4px">${esc(note)}${warn} <button type="button" class="link" data-models-refresh>Check for new models</button>${chain}${other}</div>`;
   }
   if (f.type === "secret") {
     // Write-only: the server never sends a saved key back, only whether one is saved.
@@ -159,7 +161,10 @@ async function showUsage() {
     `Today: Gemini ${u.gemini.calls_today}${u.limits.gemini_daily ? ` of ${u.limits.gemini_daily}` : ""}, Claude ${u.claude.calls_today}${u.limits.claude_daily ? ` of ${u.limits.claude_daily}` : ""} insights.`,
     `Claude this month: about $${u.claude.cost_month.toFixed(2)}${u.limits.claude_monthly_usd ? ` of $${u.limits.claude_monthly_usd}` : ""} (${u.claude.calls_month} insights).`,
   ];
-  for (const p of ["gemini", "claude"]) if (u[p].paused_until) parts.push(`${p === "gemini" ? "Gemini" : "Claude"} paused until ${t(u[p].paused_until)}: ${u[p].paused_why}.`);
+  for (const p of ["gemini", "claude"]) {
+    if (u[p].paused_until) parts.push(`${p === "gemini" ? "Gemini" : "Claude"} paused until ${t(u[p].paused_until)}: ${u[p].paused_why}.`);
+    for (const m of u[p].paused_models || []) parts.push(`${m.model} paused until ${t(m.until)} (rate limit); using the next model down.`);
+  }
   row.insertAdjacentHTML("beforeend", `<div id="ai-usage" class="small" style="margin-top:4px">${parts.map(esc).join("<br>")}</div>`);
 }
 

@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import UNIT_CHOICES, Place, Settings
-from .insights import LEVELS, LIMIT_PRESET_CHOICES, LIMIT_PRESETS, PROVIDERS, SENTENCES
+from .insights import LEVELS, LIMIT_PRESET_CHOICES, LIMIT_PRESETS, PROVIDERS
 from .peers import MAX_PEERS, clean_entry
 
 # key, label, group, type, extra
@@ -62,11 +62,19 @@ FIELDS: list[dict[str, Any]] = [
     {"key": "ai_claude_model", "label": "Claude model", "group": "AI insight", "type": "model", "provider": "claude", "live": True,
      "help": "The list comes live from Anthropic, so new models show up and retired ones drop off. Rough cost at the hourly default: Opus about 1-2 cents per insight ($5-15 a month), Sonnet about half, Haiku well under $1 a month."},
     {"key": "ai_gemini_model", "label": "Gemini model", "group": "AI insight", "type": "model", "provider": "gemini", "live": True,
-     "help": "The list comes live from Google. gemini-flash-latest always points at Google's newest Flash model."},
+     "help": "The list comes live from Google. gemini-flash-latest always points at Google's newest Flash model; Gemini 4 Argon is Google's top reasoning model."},
+    {"key": "ai_model_rolldown", "label": "Roll down on rate limits", "group": "AI insight", "type": "bool", "live": True,
+     "help": "Use the model picked above first. When it hits a rate limit or its daily quota, try the next lower model of the same AI (never a pricier one), and go back to the top one once its quota resets. Gemini's free quota is per model, so this gets more insights a day. Off: only the picked model."},
     {"key": "ai_level", "label": "Explanation level", "group": "AI insight", "type": "choice", "live": True,
      "choices": LEVELS, "help": "How the professor explains it, like a college course level."},
-    {"key": "ai_sentences", "label": "Length", "group": "AI insight", "type": "choice", "live": True,
-     "choices": SENTENCES, "help": "Of the main explanation."},
+    {"key": "ai_sentences", "label": "Sentences: main explanation", "group": "AI insight", "type": "int",
+     "min": 1, "max": 10, "live": True, "help": "At most this many sentences for the professor's overall look at the weather."},
+    {"key": "ai_today_sentences", "label": "Sentences: today's outlook", "group": "AI insight", "type": "int",
+     "min": 1, "max": 6, "live": True, "help": "For the Today part of the outlook."},
+    {"key": "ai_3day_sentences", "label": "Sentences: 3-day outlook", "group": "AI insight", "type": "int",
+     "min": 1, "max": 8, "live": True, "help": "For the Next 3 days part of the outlook."},
+    {"key": "ai_note_sentences", "label": "Sentences: each tile note", "group": "AI insight", "type": "int",
+     "min": 1, "max": 5, "live": True, "help": "For each professor's note on the weather tiles. Longer answers cost a little more per call."},
     {"key": "ai_outlook", "label": "Today and 3-day outlook", "group": "AI insight", "type": "bool", "live": True,
      "help": "Adds a short outlook for today and the next 3 days to the forecaster's card."},
     {"key": "ai_tile_notes", "label": "Professor's notes on the tiles", "group": "AI insight", "type": "bool", "live": True,

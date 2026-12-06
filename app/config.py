@@ -65,7 +65,6 @@ UNIT_CHOICES = {
     "map_base": ["auto", "osm", "satellite", "topo", "esri-gray", "esri-dark"],
     "ai_provider": ["claude-first", "gemini-first", "claude", "gemini"],
     "ai_level": ["100", "100-200", "200", "pro"],
-    "ai_sentences": ["1", "2", "3"],
     "ai_limit_preset": ["custom", "gemini-free", "claude-5", "claude-15", "frugal", "none"],
 }
 
@@ -207,7 +206,12 @@ class Settings:
     ai_level: str = field(default_factory=lambda: _choice("AI_LEVEL", "100-200", UNIT_CHOICES["ai_level"]))
     ai_outlook: bool = field(default_factory=lambda: _bool("AI_OUTLOOK", True))
     ai_tile_notes: bool = field(default_factory=lambda: _bool("AI_TILE_NOTES", True))
-    ai_sentences: str = field(default_factory=lambda: _choice("AI_SENTENCES", "3", UNIT_CHOICES["ai_sentences"]))
+    # How many sentences (at most) for each part of the answer.
+    ai_sentences: int = field(default_factory=lambda: min(10, max(1, _int("AI_SENTENCES", 3))))
+    ai_today_sentences: int = field(default_factory=lambda: min(6, max(1, _int("AI_TODAY_SENTENCES", 2))))
+    ai_3day_sentences: int = field(default_factory=lambda: min(8, max(1, _int("AI_3DAY_SENTENCES", 3))))
+    ai_note_sentences: int = field(default_factory=lambda: min(5, max(1, _int("AI_NOTE_SENTENCES", 2))))
+    ai_model_rolldown: bool = field(default_factory=lambda: _bool("AI_MODEL_ROLLDOWN", True))
     ai_refresh_minutes: int = field(default_factory=lambda: min(360, max(30, _int("AI_REFRESH_MINUTES", 60))))
     # Limits (Settings > AI limits). 0 = no limit.
     ai_limit_preset: str = field(default_factory=lambda: _choice("AI_LIMIT_PRESET", "custom", UNIT_CHOICES["ai_limit_preset"]))

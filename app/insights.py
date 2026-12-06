@@ -50,9 +50,11 @@ CLAUDE_MODELS = [
 ]
 GEMINI_MODELS = [
     ["gemini-flash-latest", "Gemini Flash (always the newest)"],
+    ["gemini-4-argon", "Gemini 4 Argon"],
     ["gemini-3.8-flash", "Gemini 3.8 Flash"],
     ["gemini-3.6-flash", "Gemini 3.6 Flash"],
     ["gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite"],
+    ["gemini-3.1-flash-lite", "Gemini 3.1 Flash-Lite"],
 ]
 PROVIDERS = [
     ["claude-first", "Claude first, Gemini as backup"],
@@ -66,7 +68,6 @@ LEVELS = [
     ["200", "Sophomore (200-level): names the physics, short definitions"],
     ["pro", "Pilot / meteorologist: technical, no definitions"],
 ]
-SENTENCES = [["1", "1 sentence"], ["2", "Up to 2 sentences"], ["3", "1 to 3 sentences"]]
 
 _LEVEL_TEXT = {
     "100": "Teach it like a 100-level intro course for non-majors: everyday words, and explain any weather "
@@ -86,9 +87,20 @@ NOTE_TOPICS = {
 }
 
 
-def system_prompt(level: str = "100-200", sentences: str = "3", outlook: bool = False, notes: bool = False) -> str:
-    n = {"1": "exactly 1 sentence (at most about 35 words)", "2": "1 or 2 sentences (at most about 55 words)"}.get(
-        sentences, "1 to 3 sentences (at most about 80 words)")
+def _count(n: Any, default: int, words: int) -> str:
+    """'exactly 1 sentence (...)' or 'up to N sentences (at most about W words)'."""
+    try:
+        n = max(1, min(12, int(n)))
+    except (TypeError, ValueError):
+        n = default
+    if n == 1:
+        return f"exactly 1 sentence (at most about {words} words)"
+    return f"up to {n} sentences (at most about {n * words} words)"
+
+
+def system_prompt(level: str = "100-200", sentences: Any = 3, outlook: bool = False, notes: bool = False,
+                  today_n: Any = 2, days_n: Any = 3, note_n: Any = 2) -> str:
+    n = _count(sentences, 3, 30)
     return f"""You are the world's greatest weatherman: dual PhDs from Embry-Riddle in Meteorology and \
 Meteorological Physics, decades of forecasting, and now a college professor who loves explaining \
 the weather. {_LEVEL_TEXT.get(level, _LEVEL_TEXT["100-200"])}
@@ -105,19 +117,19 @@ Rules:
 - Plain text: no markdown, no lists, no greeting, no sign-off.
 - Use only the numbers in the snapshot and write them in the units it gives. Don't invent data.
 - If nothing meaningful is changing, say what is keeping the pattern steady and how long that should last.
-- Times are local to the station.""" + _blocks_prompt(outlook, notes)
+- Times are local to the station.""" + _blocks_prompt(outlook, notes, today_n, days_n, note_n)
 
 
-def _blocks_prompt(outlook: bool, notes: bool) -> str:
+def _blocks_prompt(outlook: bool, notes: bool, today_n: Any = 2, days_n: Any = 3, note_n: Any = 2) -> str:
     if not (outlook or notes):
         return ""
     keys = ['"insight": the explanation described above']
     if outlook:
-        keys += ['"today": a basic outlook for the rest of today and tonight, 1 or 2 sentences',
-                 '"next_3_days": a basic outlook for the next 3 days, 2 or 3 sentences, naming the days']
+        keys += [f'"today": a basic outlook for the rest of today and tonight, {_count(today_n, 2, 30)}',
+                 f'"next_3_days": a basic outlook for the next 3 days, {_count(days_n, 3, 30)}, naming the days']
     if notes:
         topics = ", ".join(f'"{k}" ({v})' for k, v in NOTE_TOPICS.items())
-        keys.append(f'"notes": an object with one short note (1 or 2 sentences, at most about 35 words) for each of '
+        keys.append(f'"notes": an object with one short note ({_count(note_n, 2, 25)}) for each of '
                     f'these dashboard tiles: {topics}. Explain what the current reading means and how it ties into '
                     "the current or coming forecast. When a tile has nothing interesting going on (for example UV "
                     "0 at night, no rain, no lightning, calm wind), give a fun, true fact about that topic instead, "
@@ -196,9 +208,10 @@ class InsightError(Exception):
 
 class QuotaError(InsightError):
     """The provider said a quota or spend limit is used up; `until` is when to try it again."""
-    def __init__(self, msg: str, until: float):
+    def __init__(self, msg: str, until: float, per_model: bool = False):
         super().__init__(msg)
         self.until = until
+        self.per_model = per_model  # a rate limit or quota for this model only (another model may work)
 
 
 # Claude prices in US$ per million tokens (input, output), for the monthly budget.
@@ -224,9 +237,12 @@ def claude_cost(model: str, in_tokens: int, out_tokens: int) -> float:
 LIMIT_FIELDS = ("ai_viewers_only", "ai_gemini_daily_max", "ai_claude_daily_max", "ai_claude_monthly_usd", "ai_refresh_minutes",
                 "ai_early_max", "ai_peers")
 LIMIT_PRESETS = {
-    "gemini-free": {"label": "Gemini free tier (about 20 requests a day)",
+    "gemini-free": {"label": "Gemini free tier (about 20 requests a day per model)",
                     "values": {"ai_viewers_only": True, "ai_gemini_daily_max": 18, "ai_claude_daily_max": 0, "ai_claude_monthly_usd": 0,
                                "ai_refresh_minutes": 90, "ai_early_max": 2, "ai_peers": False}},
+    "gemini-paid": {"label": "Gemini paid tier (billing or credits linked)",
+                    "values": {"ai_viewers_only": True, "ai_gemini_daily_max": 150, "ai_claude_daily_max": 0, "ai_claude_monthly_usd": 0,
+                               "ai_refresh_minutes": 30, "ai_early_max": 8, "ai_peers": True}},
     "claude-5": {"label": "Claude, about $5 a month",
                  "values": {"ai_viewers_only": True, "ai_gemini_daily_max": 0, "ai_claude_daily_max": 0, "ai_claude_monthly_usd": 5,
                             "ai_refresh_minutes": 60, "ai_early_max": 8, "ai_peers": True}},
@@ -505,7 +521,7 @@ async def ask_claude(key: str, model: str, facts: dict, system: str = SYSTEM) ->
         raise InsightError("the anthropic package isn't installed yet (restart the container to install it)") from None
     client = anthropic.AsyncAnthropic(api_key=key, max_retries=1, timeout=90.0)
     args: dict[str, Any] = {
-        "model": model, "max_tokens": 6000, "system": system,
+        "model": model, "max_tokens": 8000, "system": system,
         "messages": [{"role": "user", "content": _prompt(facts)}],
         "output_config": {"effort": "low"},
     }
@@ -524,7 +540,7 @@ async def ask_claude(key: str, model: str, facts: dict, system: str = SYSTEM) ->
         # or changing the key in Settings lifts the pause right away). Otherwise a short pause.
         if _claude_billing_problem(exc):
             raise QuotaError("Claude spend limit or credit balance reached", time.time() + SPEND_PAUSE_S) from None
-        raise QuotaError("Claude rate limit reached", time.time() + _retry_after(exc, 120)) from None
+        raise QuotaError("Claude rate limit reached", time.time() + _retry_after(exc, 120), per_model=True) from None
     except anthropic.NotFoundError:
         raise InsightError(f"Claude doesn't offer the model '{model}' anymore; pick another in Settings") from None
     except anthropic.APIStatusError as exc:
@@ -554,7 +570,7 @@ async def ask_gemini(client: httpx.AsyncClient, key: str, model: str, facts: dic
     body = {
         "systemInstruction": {"parts": [{"text": system}]},
         "contents": [{"role": "user", "parts": [{"text": _prompt(facts)}]}],
-        "generationConfig": {"maxOutputTokens": 6000,
+        "generationConfig": {"maxOutputTokens": 12000,
                              **({"responseMimeType": "application/json"} if JSON_MARKER in system else {})},
     }
     try:
@@ -580,8 +596,8 @@ async def ask_gemini(client: httpx.AsyncClient, key: str, model: str, facts: dic
         except ValueError:
             body = {}
         until, daily = _gemini_quota_until(body if isinstance(body, dict) else {}, time.time())
-        raise QuotaError("Gemini's daily quota is used up (it resets at midnight Pacific)" if daily
-                         else "Gemini rate limit reached", until)
+        raise QuotaError(f"Gemini's daily quota for {model} is used up (it resets at midnight Pacific)" if daily
+                         else f"Gemini rate limit reached for {model}", until, per_model=True)
     if r.status_code >= 400:
         raise InsightError(f"Gemini API error {r.status_code}")
     data = r.json()
@@ -627,8 +643,9 @@ async def list_claude_models(key: str) -> list[list[str]]:
     return out
 
 
-async def list_gemini_models(client: httpx.AsyncClient, key: str) -> list[list[str]]:
-    """[[id, label], ...] of Gemini text models this key can use. Free to call."""
+async def list_gemini_models(client: httpx.AsyncClient, key: str, skipped: Optional[list] = None) -> list[list[str]]:
+    """[[id, label], ...] of Gemini text models this key can use. Free to call. Gemini models the key
+    lists that can't answer a normal text request (generateContent) are added to `skipped`."""
     out: list[list[str]] = []
     token = None
     for _ in range(5):
@@ -645,8 +662,11 @@ async def list_gemini_models(client: httpx.AsyncClient, key: str) -> list[list[s
         data = r.json()
         for m in data.get("models", []):
             mid = (m.get("name") or "").removeprefix("models/")
-            if (not mid.startswith("gemini") or "generateContent" not in (m.get("supportedGenerationMethods") or [])
-                    or any(x in mid for x in _GEMINI_SKIP)):
+            if not mid.startswith("gemini") or any(x in mid for x in _GEMINI_SKIP):
+                continue
+            if "generateContent" not in (m.get("supportedGenerationMethods") or []):
+                if skipped is not None:
+                    skipped.append(mid)
                 continue
             label = m.get("displayName") or mid
             out.append([mid, label if label != mid else mid])
@@ -686,6 +706,48 @@ def replacement(model: str, offered: list[str]) -> Optional[str]:
         if fam in mid and not (fam == "flash" and "flash-lite" in mid):
             return mid
     return None
+
+
+_CLAUDE_RANK = {"fable": 0, "opus": 1, "sonnet": 2, "haiku": 3}
+_GEMINI_RANK = {"pro": 0, "flash": 1, "flash-lite": 2}  # others (e.g. Gemini 4 Argon) count as top tier
+MAX_CHAIN = 5  # most models tried for one insight
+
+
+def _family(model: str) -> Optional[str]:
+    return next((f for f in _FAMILIES if f in model), None)
+
+
+def _gemini_order(mid: str) -> tuple:
+    ver = [int(x) if x.isdigit() else 0 for x in mid.replace("gemini-", "").split("-")[0].split(".")]
+    major, minor = (ver + [0, 0])[:2]
+    return (-major, -minor, _GEMINI_RANK.get(_family(mid) or "", 0))
+
+
+def rolldown_chain(provider: str, chosen: str, offered: list[str]) -> list[str]:
+    """The chosen model, then the next lower models to fall back on when it hits a rate limit or
+    quota: never a more capable (pricier) one, no previews, no "-latest" aliases, best first."""
+    if provider == "gemini":
+        cands = sorted((m for m in offered if m.startswith("gemini") and not m.endswith("-latest")
+                        and "preview" not in m and "exp" not in m), key=_gemini_order)
+        if chosen in cands:
+            tail = cands[cands.index(chosen) + 1:]
+        else:  # an alias such as gemini-flash-latest: start from the best model of its family
+            fam = _family(chosen)
+            start = next((i for i, m in enumerate(cands) if fam and _family(m) == fam), None)
+            tail = cands[start:] if start is not None else []
+    else:
+        best: dict[str, str] = {}
+        for m in offered:  # the list is newest first: keep the newest of each family
+            fam = _family(m)
+            if fam in _CLAUDE_RANK and fam not in best:
+                best[fam] = m
+        r = _CLAUDE_RANK.get(_family(chosen) or "")
+        tail = [] if r is None else [best[f] for f in sorted(best, key=_CLAUDE_RANK.get) if _CLAUDE_RANK[f] > r]
+    out = [chosen]
+    for m in tail:
+        if m not in out:
+            out.append(m)
+    return out[:MAX_CHAIN]
 
 
 # ---- usage and limits ----------------------------------------------------------
@@ -750,6 +812,27 @@ class Usage:
             d.pop("blocked_why", None)
             self._save()
 
+    def block_model(self, prov: str, model: str, until: float, why: str) -> None:
+        self.data.setdefault(prov, {}).setdefault("models", {})[model] = {"until": until, "why": why}
+        self._save()
+
+    def unblock_models(self, prov: str) -> None:
+        d = self.data.get(prov) or {}
+        if d.pop("models", None):
+            self._save()
+
+    def model_blocked(self, prov: str, model: str, now: Optional[float] = None) -> Optional[str]:
+        m = ((self.data.get(prov) or {}).get("models") or {}).get(model) or {}
+        if (m.get("until") or 0) > (now or time.time()):
+            return m.get("why") or "paused"
+        return None
+
+    def paused_models(self, prov: str, now: Optional[float] = None) -> list[dict]:
+        now = now or time.time()
+        models = (self.data.get(prov) or {}).get("models") or {}
+        return [{"model": k, "until": v.get("until"), "why": v.get("why")}
+                for k, v in models.items() if (v.get("until") or 0) > now]
+
     def blocked(self, prov: str, now: Optional[float] = None) -> Optional[str]:
         d = self.data.get(prov) or {}
         if (d.get("blocked_until") or 0) > (now or time.time()):
@@ -764,7 +847,7 @@ class Usage:
             out[prov] = {"calls_today": d.get("calls", 0), "calls_month": d.get("month_calls", 0),
                          "cost_month": round(d.get("cost", 0.0), 4) if prov == "claude" else None,
                          "paused_until": d.get("blocked_until") if self.blocked(prov, now) else None,
-                         "paused_why": self.blocked(prov, now)}
+                         "paused_why": self.blocked(prov, now), "paused_models": self.paused_models(prov, now)}
         return out
 
     def _save(self) -> None:
@@ -807,6 +890,10 @@ class Insights:
         if why:
             return why
         name = "Claude" if prov == "claude" else "Gemini"
+        chain = self.model_chain(prov)
+        if all(self.usage.model_blocked(prov, m, now) for m in chain):
+            return self.usage.model_blocked(prov, chain[-1], now) if len(chain) == 1 \
+                else f"{name}: all {len(chain)} models in the roll-down are paused by rate limits"
         cap = s.ai_claude_daily_max if prov == "claude" else s.ai_gemini_daily_max
         if cap and self.usage.calls_today(prov, now) >= cap:
             return f"{name} reached your limit of {cap} insights today"
@@ -897,7 +984,10 @@ class Insights:
             keys = {"anthropic_api_key", "ai_claude_model"} if prov == "claude" else {"gemini_api_key", "ai_gemini_model"}
             if changed & (keys | {"ai_provider"}):
                 self.usage.unblock(prov)
-        content = {k for k in changed if (k.startswith("ai_") and k not in LIMIT_FIELDS and k != "ai_limit_preset")
+            if (("anthropic_api_key" if prov == "claude" else "gemini_api_key") in changed):
+                self.usage.unblock_models(prov)  # a new key (or project) has its own quotas
+        quiet = set(LIMIT_FIELDS) | {"ai_limit_preset", "ai_model_rolldown"}
+        content = {k for k in changed if (k.startswith("ai_") and k not in quiet)
                    or k.endswith("_api_key") or k.startswith("units_")}
         if content:
             self.invalidate()
@@ -927,36 +1017,15 @@ class Insights:
             self._early.setdefault(key, []).append(time.time())
         self._new_sig.pop(key, None)
         s = self.svc.s
-        system = system_prompt(s.ai_level, s.ai_sentences, s.ai_outlook, s.ai_tile_notes)
+        system = system_prompt(s.ai_level, s.ai_sentences, s.ai_outlook, s.ai_tile_notes,
+                               s.ai_today_sentences, s.ai_3day_sentences, s.ai_note_sentences)
         errors = []
         try:
             for prov in self.allowed():
-                try:
-                    if prov == "claude":
-                        text, model, cost = await ask_claude(s.anthropic_api_key, self.model_for("claude"), facts, system)
-                        self.usage.record("claude", cost)  # counted only when an answer came back
-                    else:
-                        model = self.model_for("gemini")
-                        text = await ask_gemini(self.svc.client, s.gemini_api_key, model, facts, system)
-                        self.usage.record("gemini")
-                    answer = parse_answer(text, want_json=JSON_MARKER in system)
-                except QuotaError as exc:
-                    self.usage.block(prov, exc.until, str(exc))
-                    name, msg = ("Claude" if prov == "claude" else "Gemini"), str(exc)
-                    errors.append(msg if msg.startswith(name) else f"{name}: {msg}")
-                    log.warning("AI insight for %s via %s: %s", key, prov, exc)
+                got = await self._ask(prov, key, facts, system, errors)
+                if not got:
                     continue
-                except InsightError as exc:
-                    if getattr(exc, "cost", 0):
-                        self.usage.record_cost(prov, exc.cost)
-                    name, msg = ("Claude" if prov == "claude" else "Gemini"), str(exc)
-                    errors.append(msg if msg.startswith(name) else f"{name}: {msg}")
-                    log.warning("AI insight for %s via %s failed: %s", key, prov, exc)
-                    continue
-                except Exception as exc:  # noqa: BLE001 - never let one provider's bug kill the loop
-                    errors.append(f"{'Claude' if prov == 'claude' else 'Gemini'}: unexpected error")
-                    log.warning("AI insight for %s via %s failed: %s", key, prov, type(exc).__name__)
-                    continue
+                answer, model = got
                 now = time.time()
                 # Settings changed while we waited: show this answer but refresh again right away.
                 tried = now if gen == self._gen else 0
@@ -976,6 +1045,46 @@ class Insights:
         out = self.state(key)
         self.svc.publish("insight", {"station": key, **public(out)})
         return out
+
+    async def _ask(self, prov: str, key: str, facts: dict, system: str, errors: list):
+        """Try this provider's models, best first, rolling down on rate limits. (answer, model) or None."""
+        s = self.svc.s
+        name = "Claude" if prov == "claude" else "Gemini"
+
+        def note(msg: str) -> None:
+            errors.append(msg if msg.startswith(name) else f"{name}: {msg}")
+
+        for want in self.model_chain(prov):
+            if self.usage.model_blocked(prov, want):
+                continue
+            try:
+                if prov == "claude":
+                    text, model, cost = await ask_claude(s.anthropic_api_key, want, facts, system)
+                    self.usage.record("claude", cost)  # counted only when an answer came back
+                else:
+                    model = want
+                    text = await ask_gemini(self.svc.client, s.gemini_api_key, want, facts, system)
+                    self.usage.record("gemini")
+                return parse_answer(text, want_json=JSON_MARKER in system), model
+            except QuotaError as exc:
+                log.warning("AI insight for %s via %s (%s): %s", key, prov, want, exc)
+                note(str(exc))
+                if exc.per_model:
+                    self.usage.block_model(prov, want, exc.until, str(exc))
+                    continue  # roll down to the next model
+                self.usage.block(prov, exc.until, str(exc))
+                return None
+            except InsightError as exc:
+                if getattr(exc, "cost", 0):
+                    self.usage.record_cost(prov, exc.cost)
+                note(str(exc))
+                log.warning("AI insight for %s via %s failed: %s", key, prov, exc)
+                return None
+            except Exception as exc:  # noqa: BLE001 - never let one provider's bug kill the loop
+                note("unexpected error")
+                log.warning("AI insight for %s via %s failed: %s", key, prov, type(exc).__name__)
+                return None
+        return None
 
     def kick(self, key: str) -> None:
         """Refresh in the background if due (used when someone opens a station's page)."""
@@ -1001,6 +1110,16 @@ class Insights:
             return chosen
         return replacement(chosen, offered) or chosen
 
+    def model_chain(self, provider: str) -> list[str]:
+        """Models to try for this provider, in order (just the chosen one when roll-down is off)."""
+        top = self.model_for(provider)
+        if not self.svc.s.ai_model_rolldown:
+            return [top]
+        info = self.models.get(provider) or {}
+        live = info.get("source") == "live" and info.get("models")
+        offered = [m[0] for m in (info["models"] if live else CLAUDE_MODELS if provider == "claude" else GEMINI_MODELS)]
+        return rolldown_chain(provider, top, offered)
+
     def model_lists(self) -> dict:
         s = self.svc.s
         out = {}
@@ -1013,7 +1132,8 @@ class Insights:
             out[prov] = {"models": models, "source": "live" if live else "built-in",
                          "checked": info.get("checked"), "error": info.get("error"),
                          "chosen": chosen, "chosen_offered": not live or is_offered(chosen, ids),
-                         "using": self.model_for(prov)}
+                         "using": self.model_for(prov), "chain": self.model_chain(prov),
+                         "not_text": (info.get("not_text") or [])[:8] if live else []}
         return out
 
     async def check_models(self, force: bool = False) -> dict:
@@ -1030,10 +1150,12 @@ class Insights:
                 if info.get("key_id") == _key_id(key) and info.get("checked") and now - info["checked"] < ttl:
                     continue
                 try:
+                    skipped: list[str] = []
                     models = (await list_claude_models(key) if prov == "claude"
-                              else await list_gemini_models(self.svc.client, key))
+                              else await list_gemini_models(self.svc.client, key, skipped))
                     self.models[prov] = {"models": models, "source": "live" if models else "built-in",
-                                         "checked": now, "error": None, "key_id": _key_id(key)}
+                                         "checked": now, "error": None, "key_id": _key_id(key),
+                                         "not_text": skipped}
                 except InsightError as exc:
                     self.models[prov] = {**info, "checked": now, "error": str(exc), "key_id": _key_id(key)}
                 except Exception as exc:  # noqa: BLE001

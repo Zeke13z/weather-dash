@@ -560,7 +560,7 @@ def test_model_lists_and_retired_model(tmp_path, monkeypatch):
     async def claude_list(key):
         return [["claude-opus-5-5", "Claude Opus 5.5"], ["claude-haiku-5-5", "Claude Haiku 5.5"]]
 
-    async def gemini_list(client, key):
+    async def gemini_list(client, key, skipped=None):
         raise insights.InsightError("Gemini rejected the API key")
 
     monkeypatch.setattr(insights, "list_claude_models", claude_list)
@@ -773,3 +773,63 @@ def test_parse_answer_edge_cases():
     a = insights.parse_answer('{"insight": "", "today": "Sunny.", "notes": {"wind": 3, "rain": "**"}}', True)
     assert a["text"] == "Sunny." and a["today"] == "Sunny." and a["notes"] == {}
     assert insights.parse_answer('{"insight": {"a": 1}, "today": "x"}', True)["text"] == "x"
+
+
+def test_model_rolldown_and_sentence_counts(tmp_path, monkeypatch):
+    import time as _t
+    from app import insights
+    # Roll-down order: never a pricier model, no previews or aliases, best first
+    offered = ["gemini-flash-latest", "gemini-4-argon", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite",
+               "gemini-3.1-pro-preview", "gemini-3.1-flash-lite"]
+    assert insights.rolldown_chain("gemini", "gemini-4-argon", offered) == [
+        "gemini-4-argon", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+    assert insights.rolldown_chain("gemini", "gemini-flash-latest", offered)[:2] == ["gemini-flash-latest", "gemini-3.8-flash"]
+    assert insights.rolldown_chain("gemini", "gemini-3.6-flash", offered) == ["gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+    claude = [m[0] for m in insights.CLAUDE_MODELS]
+    assert insights.rolldown_chain("claude", "claude-opus-5-5", claude) == ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
+    assert insights.rolldown_chain("claude", "claude-haiku-5-5", claude) == ["claude-haiku-5-5"]
+
+    # Sentence counts reach the prompt
+    p = insights.system_prompt("100-200", 6, True, True, 1, 4, 3)
+    assert "up to 6 sentences" in p and "exactly 1 sentence" in p and "up to 4 sentences" in p and "up to 3 sentences" in p
+
+    svc = _insight_service(str(tmp_path))
+    svc.s.gemini_api_key, svc.s.ai_provider, svc.s.ai_gemini_model = "g" * 30, "gemini", "gemini-4-argon"
+    svc.s.ai_sentences = 5
+    calls = []
+
+    async def gemini(client, key, model, f, system=None):
+        calls.append(model)
+        assert "up to 5 sentences" in system
+        if model == "gemini-4-argon":
+            raise insights.QuotaError("Gemini's daily quota for gemini-4-argon is used up", _t.time() + 3600, per_model=True)
+        return '{"insight": "From the backup model."}'
+
+    monkeypatch.setattr(insights, "ask_gemini", gemini)
+    st = asyncio.run(svc.insights.refresh("home"))
+    assert calls == ["gemini-4-argon", "gemini-3.8-flash"] and st["model"] == "gemini-3.8-flash"
+    assert st["text"] == "From the backup model."
+    # Next time the paused model is skipped without a call
+    calls.clear()
+    svc.insights.invalidate()
+    asyncio.run(svc.insights.refresh("home"))
+    assert calls == ["gemini-3.8-flash"]
+    assert svc.insights.usage.summary()["gemini"]["paused_models"][0]["model"] == "gemini-4-argon"
+    # Roll-down off: only the picked model, so Gemini counts as limited while it's paused
+    svc.s.ai_model_rolldown = False
+    assert svc.insights.limit_reason("gemini") and svc.insights.allowed() == []
+    svc.s.ai_model_rolldown = True
+    assert svc.insights.allowed() == ["gemini"]
+    # A new key has its own quotas
+    svc.insights.settings_changed({"gemini_api_key"})
+    assert svc.insights.usage.model_blocked("gemini", "gemini-4-argon") is None
+
+
+def test_sentence_setting_migrates_from_old_choice(tmp_path):
+    import json as _json
+    from app.config import Settings
+    from app.settings_store import SettingsStore
+    (tmp_path / "settings.json").write_text(_json.dumps({"ai_sentences": "2"}))
+    s = Settings()
+    SettingsStore(s, str(tmp_path / "settings.json"))
+    assert s.ai_sentences == 2
