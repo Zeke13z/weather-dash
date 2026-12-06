@@ -1,5 +1,5 @@
 // Compare page: your station next to other Tempest stations, with a comfort score.
-import { $, api, fmt, cv, unit, setUnits, cardinal, esc, connectStream, initTheme } from "./common.js";
+import { $, api, fmt, cv, unit, setUnits, initStationNav, cardinal, esc, connectStream, initTheme } from "./common.js";
 import { icon } from "./icons.js";
 
 let data = null;
@@ -101,6 +101,7 @@ async function boot() {
   $("#brand-name").textContent = s.station?.name || "Weather";
   initTheme(s.station);
   setUnits(s.units);
+  initStationNav(s.stations);
   $("#howto").innerHTML = HOWTO();
   await refresh();
   connectStream({ compare: (d) => { data = d; render(); }, current: soon });

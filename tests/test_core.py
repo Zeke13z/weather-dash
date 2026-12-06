@@ -309,6 +309,26 @@ def test_station_metar_service_home_and_peer():
     assert "plain" in v["forecast"] and svc.peer("1") is None and svc.peer("999") is None
 
 
+def test_wind_trace():
+    from app.service import Service
+    s = Settings()
+    s.tempest_token = "x"
+    s.db_path = os.path.join(tempfile.mkdtemp(), "wt.db")
+    s.tempest_stations = [{"id": 230220, "name": "Lake", "lat": 33.0, "lon": -96.5, "elev_m": 160, "device_id": 777}]
+    svc = Service(s)
+    svc.station.station_id, svc.station.device_id = 1, 555
+    now = int(time.time())
+    assert svc.wind_trace(None, 3)["samples"] == []
+    for i in range(120):  # 6 minutes of 3-second wind
+        asyncio.run(svc.handle_message({"type": "rapid_wind", "device_id": 555, "ob": [now - 357 + 3 * i, 4.0, 200]}))
+    t1, t5 = svc.wind_trace(None, 1), svc.wind_trace(None, 9)
+    assert t1["source"] == "3-second" and 19 <= len(t1["samples"]) <= 21 and t5["minutes"] == 5 and len(t5["samples"]) >= 99
+    ob = [now, 1, 3, 5, 180, 3, 990, 21, 50, 0, 0, 0, 0, 0, 0, 0, 2.6, 1, 0, 0, 0, 0]
+    asyncio.run(svc.handle_peer_message({"type": "obs_st", "device_id": 777, "obs": [ob], "summary": {}}))
+    p = svc.wind_trace(svc.peer("230220"), 3)
+    assert p["source"] == "1-minute" and len(p["samples"]) == 1 and p["samples"][0]["dir"] == 180
+
+
 def test_display_units_and_choices():
     from app import wx as w
     from app.settings_store import validate

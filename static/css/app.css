@@ -296,11 +296,13 @@ footer { max-width: 1480px; margin: 0 auto; padding: 0 20px 30px; color: var(--t
 .city-row { display: flex; gap: 10px; align-items: center; padding: 6px 0; }
 .city-row .btn { margin-left: auto; }
 .city-row .name-in { flex: 1 1 auto; min-width: 0; max-width: 280px; font-weight: 600; }
-.hero .station-pick {
-  pointer-events: auto; font: inherit; font-size: 13px; color: inherit; background: rgba(0,0,0,.28);
-  border: 1px solid rgba(255,255,255,.35); border-radius: 8px; padding: 3px 8px; max-width: 220px;
+.wt { display: grid; grid-template-columns: minmax(0, 360px) 1fr; gap: 24px; align-items: center; }
+.wt-plot svg { width: 100%; height: auto; display: block; }
+@media (max-width: 720px) { .wt { grid-template-columns: 1fr; } }
+.nav-station {
+  font: inherit; font-size: 13px; color: var(--text-primary); background: var(--surface-2);
+  border: 1px solid var(--border); border-radius: 999px; padding: 5px 10px; margin-left: 6px; max-width: 200px;
 }
-.hero .station-pick option { color: var(--text-primary); background: var(--surface-1); }
 .city-search { position: relative; margin-top: 6px; }
 .station-add { display: flex; gap: 8px; align-items: center; }
 [data-smsg]:not(:empty) { margin-top: 6px; }
