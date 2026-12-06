@@ -13,17 +13,25 @@ let wmap = null;
 // ---------- AI insight ----------
 const AI_NAMES = { "claude-opus-5-5": "Claude Opus 5.5", "claude-sonnet-5-5": "Claude Sonnet 5.5", "claude-haiku-5-5": "Claude Haiku 5.5" };
 let aiSeq = 0;
+// Asking with view=1 tells the server someone is reading, which is the only time it makes a new
+// insight (when "Only while someone is looking" is on). A hidden tab doesn't ask.
 async function loadInsight(pushed) {
   const seq = ++aiSeq;
   let st = pushed;
   if (!st) {
-    try { st = await api(q("/api/insight")); } catch { return; }
+    if (document.visibilityState === "hidden") return;
+    try { st = await api(q("/api/insight?view=1")); } catch { return; }
     if (seq !== aiSeq) return;
   }
   renderInsight(st);
 }
 function renderInsight(st) {
-  const card = $("#ai-card"), text = $("#ai-text"), meta = $("#ai-meta");
+  const card = $("#ai-card"), text = $("#ai-text"), meta = $("#ai-meta"), out = $("#ai-outlook");
+  S.insight = st && st.text ? st : null;
+  addTileNotes();
+  out.hidden = !(st?.today || st?.next_3_days);
+  out.innerHTML = [["Today", st?.today], ["Next 3 days", st?.next_3_days]].filter(([, v]) => v)
+    .map(([k, v]) => `<div><b>${k}</b><p>${esc(v)}</p></div>`).join("");
   if (!st || st.status === "off") { card.hidden = true; return; }
   card.hidden = false;
   text.classList.toggle("dim", !st.text);
@@ -33,7 +41,8 @@ function renderInsight(st) {
     return;
   }
   if (!st.text) {
-    text.textContent = st.status === "offline" ? "Waiting for fresh readings from the station before writing an insight."
+    text.textContent = st.status === "limited" ? `Paused: ${st.limited}. You can change the limits in Settings → AI limits.`
+      : st.status === "offline" ? "Waiting for fresh readings from the station before writing an insight."
       : st.status === "pending" || st.busy ? "Working on it: reading the station's trends and the forecast…"
       : `Couldn't get an insight right now (${st.error || "unknown error"}). It will try again in about 10 minutes.`;
     meta.textContent = "";
@@ -41,7 +50,7 @@ function renderInsight(st) {
   }
   text.textContent = st.text;
   const who = AI_NAMES[st.model] || st.model || st.provider;
-  meta.textContent = `· ${who} · ${fmt.time(st.ts)}${st.stale ? " · couldn't refresh, showing the last one" : st.offline ? " · station offline, not updating" : ""}`;
+  meta.textContent = `· ${who} · ${fmt.time(st.ts)}${st.stale ? " · couldn't refresh, showing the last one" : st.offline ? " · station offline, not updating" : st.limited ? ` · paused: ${st.limited}` : ""}`;
   meta.title = st.error || "";
 }
 
@@ -136,6 +145,19 @@ function renderTiles() {
     <div class="card tile"><h3>Moon</h3><div class="value" style="font-size:24px">${moonPhaseName(moon.phase)}</div>
       <div class="detail"><div><span>Illuminated</span><b>${Math.round(moon.illumination * 100)}%</b></div>
       <div><span>Position</span><b>${moon.elevation > 0 ? `${Math.round(moon.elevation)}° up, ${cardinal(moon.azimuth)}` : "Below horizon"}</b></div></div></div>`;
+  addTileNotes();
+}
+
+// The forecaster's short note under each tile (from the same AI answer as the card).
+const NOTE_KEYS = { "Wind": "wind", "Feels like": "feels_like", "Humidity": "humidity", "Pressure": "pressure",
+  "Rain": "rain", "Lightning": "lightning", "Sun & UV": "sun_uv", "Moon": "moon" };
+function addTileNotes() {
+  const notes = S.insight?.notes || {};
+  for (const tile of $$("#tiles .tile")) {
+    tile.querySelector(".prof-note")?.remove();
+    const key = NOTE_KEYS[tile.querySelector("h3")?.textContent.trim()];
+    if (key && notes[key]) tile.insertAdjacentHTML("beforeend", `<p class="prof-note"><span aria-hidden="true">🎓</span> ${esc(notes[key])}</p>`);
+  }
 }
 
 function updateWindLive(r) {
@@ -465,7 +487,8 @@ async function boot() {
     airports: (a) => { S.airports = a; wmap?.drawPlaces(S.places, a); },
   };
   loadInsight();
-  setInterval(() => loadInsight(), 10 * 60 * 1000);
+  setInterval(() => loadInsight(), 5 * 60 * 1000);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") loadInsight(); });
   connectStream(PEER ? {
     ...common,
     station: (e) => { if (String(e.id) === VIEW) { refreshPeer(); loadWindTrace(); } },
