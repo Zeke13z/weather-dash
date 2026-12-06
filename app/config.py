@@ -211,6 +211,8 @@ class Settings:
     ai_today_sentences: int = field(default_factory=lambda: min(6, max(1, _int("AI_TODAY_SENTENCES", 2))))
     ai_3day_sentences: int = field(default_factory=lambda: min(8, max(1, _int("AI_3DAY_SENTENCES", 3))))
     ai_note_sentences: int = field(default_factory=lambda: min(5, max(1, _int("AI_NOTE_SENTENCES", 2))))
+    ai_history_notes: bool = field(default_factory=lambda: _bool("AI_HISTORY_NOTES", True))
+    ai_history_sentences: int = field(default_factory=lambda: min(6, max(1, _int("AI_HISTORY_SENTENCES", 3))))
     ai_model_rolldown: bool = field(default_factory=lambda: _bool("AI_MODEL_ROLLDOWN", True))
     ai_refresh_minutes: int = field(default_factory=lambda: min(360, max(30, _int("AI_REFRESH_MINUTES", 60))))
     # Limits (Settings > AI limits). 0 = no limit.

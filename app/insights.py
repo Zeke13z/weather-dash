@@ -88,6 +88,10 @@ NOTE_TOPICS = {
     "wind": "Wind", "feels_like": "Feels like", "humidity": "Humidity", "pressure": "Pressure",
     "rain": "Rain", "lightning": "Lightning", "sun_uv": "Sun and UV", "moon": "Moon",
 }
+# The History charts on the home page, each with the professor's read on its trend.
+HISTORY_TOPICS = {"temp_dew": "Temperature and dew point", "pressure": "Sea-level pressure", "wind": "Wind",
+                  "rain": "Rain"}
+HISTORY_DAYS = 7  # days of daily history (and forecast days) the model sees when history notes are on
 
 
 def _count(n: Any, default: int, words: int) -> str:
@@ -102,7 +106,7 @@ def _count(n: Any, default: int, words: int) -> str:
 
 
 def system_prompt(level: str = "100-200", sentences: Any = 3, outlook: bool = False, notes: bool = False,
-                  today_n: Any = 2, days_n: Any = 3, note_n: Any = 2) -> str:
+                  today_n: Any = 2, days_n: Any = 3, note_n: Any = 2, history: bool = False, history_n: Any = 3) -> str:
     n = _count(sentences, 3, 30)
     return f"""You are the world's greatest weatherman: dual PhDs from Embry-Riddle in Meteorology and \
 Meteorological Physics, decades of forecasting, and now a college professor who loves explaining \
@@ -120,11 +124,12 @@ Rules:
 - Plain text: no markdown, no lists, no greeting, no sign-off.
 - Use only the numbers in the snapshot and write them in the units it gives. Don't invent data.
 - If nothing meaningful is changing, say what is keeping the pattern steady and how long that should last.
-- Times are local to the station.""" + _blocks_prompt(outlook, notes, today_n, days_n, note_n)
+- Times are local to the station.""" + _blocks_prompt(outlook, notes, today_n, days_n, note_n, history, history_n)
 
 
-def _blocks_prompt(outlook: bool, notes: bool, today_n: Any = 2, days_n: Any = 3, note_n: Any = 2) -> str:
-    if not (outlook or notes):
+def _blocks_prompt(outlook: bool, notes: bool, today_n: Any = 2, days_n: Any = 3, note_n: Any = 2,
+                   history: bool = False, history_n: Any = 3) -> str:
+    if not (outlook or notes or history):
         return ""
     keys = ['"insight": the explanation described above']
     if outlook:
@@ -137,6 +142,15 @@ def _blocks_prompt(outlook: bool, notes: bool, today_n: Any = 2, days_n: Any = 3
                     "the current or coming forecast. When a tile has nothing interesting going on (for example UV "
                     "0 at night, no rain, no lightning, calm wind), give a fun, true fact about that topic instead, "
                     "at the same course level. Don't repeat the same idea in two notes")
+    if history:
+        topics = ", ".join(f'"{k}" ({v})' for k, v in HISTORY_TOPICS.items())
+        keys.append(f'"history": an object with one note ({_count(history_n, 3, 30)}) for each of these history '
+                    f"charts: {topics}. Read the trend in the station's own history (the last "
+                    f"{HISTORY_DAYS} days in last_{HISTORY_DAYS}_days and the last 24 hours in 3-hour blocks): rising, "
+                    "falling, steady or cycling, and by how much. Then explain what that trend means as it carries "
+                    "into the forecast for today, the next 3 days and the coming week (next_days), and whether the "
+                    "forecast agrees with it. For example: a dew point climbing for days means moisture return, "
+                    "pressure falling day after day ahead of a system, a daily wind cycle, or a dry spell ending")
     return ("\n\n" + JSON_MARKER + " (no code fence, no other text) with these keys:\n- "
             + "\n- ".join(keys) + "\nEvery value is plain text following the rules above.")
 
@@ -196,6 +210,9 @@ def parse_answer(raw: str, want_json: bool = False) -> dict:
     notes = data.get("notes")
     if isinstance(notes, dict):
         out["notes"] = {k: t for k, t in ((k, _soft(v, 400)) for k, v in notes.items() if k in NOTE_TOPICS) if t}
+    hist = data.get("history")
+    if isinstance(hist, dict):
+        out["history"] = {k: t for k, t in ((k, _soft(v, 700)) for k, v in hist.items() if k in HISTORY_TOPICS) if t}
     text = _soft(data.get("insight"), 900)
     if not text:
         if not out:
@@ -360,7 +377,7 @@ class Fmt:
 # ---- the facts sent to the model -------------------------------------------
 
 def build_facts(*, name: str, cur: Optional[dict], fc: dict, model_now: Optional[dict], db, tz,
-                units: dict, alerts: list[dict], now: Optional[float] = None) -> Optional[dict]:
+                units: dict, alerts: list[dict], now: Optional[float] = None, history_days: int = 0) -> Optional[dict]:
     """A compact JSON-able snapshot. None when there are no readings yet."""
     if not cur:
         return None
@@ -410,6 +427,22 @@ def build_facts(*, name: str, cur: Optional[dict], fc: dict, model_now: Optional
         })
     if hist:
         facts["last_24h_3h_averages"] = hist
+    if history_days:
+        start = (datetime.fromtimestamp(ts, tz) - timedelta(days=history_days)).strftime("%Y-%m-%d")
+        today_s = datetime.fromtimestamp(ts, tz).strftime("%Y-%m-%d")
+        past = []
+        for d in db.daily(start_date=start):
+            past.append({k: v for k, v in {
+                "date": d["local_date"] + (" (so far)" if d["local_date"] == today_s else ""),
+                "high": f.t(wx.c_to_f(d["tmax"])), "low": f.t(wx.c_to_f(d["tmin"])),
+                "dew_point_low": f.t(wx.c_to_f(d["dmin"])), "dew_point_high": f.t(wx.c_to_f(d["dmax"])),
+                "sea_level_pressure_low": f.p(wx.mb_to_inhg(d["pmin"])),
+                "sea_level_pressure_high": f.p(wx.mb_to_inhg(d["pmax"])),
+                "wind_average": f.wind(wx.ms_to_kt(d["wind_avg"])), "max_gust": f.wind(wx.ms_to_kt(d["gust_max"])),
+                "rain_total": f.rain(wx.mm_to_in(d["rain_mm"])) or 0,
+            }.items() if v is not None})
+        if past:
+            facts[f"last_{history_days}_days"] = past
     # Wind direction 2-4 hours ago, as a vector mean so 350° and 10° average to 0°, not 180°.
     rows = db.conn.execute(
         "SELECT wind_dir d, wind_avg w FROM obs WHERE ts BETWEEN ? AND ? AND wind_avg > 0.5 AND wind_dir IS NOT NULL",
@@ -441,7 +474,7 @@ def build_facts(*, name: str, cur: Optional[dict], fc: dict, model_now: Optional
     if hours:
         facts["next_48h_every_3h"] = hours
     days = []
-    for d in (fc.get("daily") or [])[:4]:
+    for d in (fc.get("daily") or [])[:max(4, history_days)]:
         days.append({k: v for k, v in {
             "date": d.get("date"), "sky": d.get("text"), "high": f.t(d.get("high_f")), "low": f.t(d.get("low_f")),
             "precip_chance_pct": d.get("precip_prob"), "precip": f.rain(d.get("precip_in")),
@@ -972,6 +1005,8 @@ class Insights:
             hit.pop("next_3_days", None)
         if not s.ai_tile_notes:
             hit.pop("notes", None)
+        if not s.ai_history_notes:
+            hit.pop("history", None)
         return {"status": "ok" if hit.get("text") else "error", **hit, "busy": key in self._busy,
                 "offline": offline, "limited": limited}
 
@@ -1051,7 +1086,8 @@ class Insights:
         inp = self._inputs(key)
         if inp is None:
             return {"status": "error", "error": "unknown station"}
-        facts = build_facts(**inp, units=self.svc.s.units())
+        facts = build_facts(**inp, units=self.svc.s.units(),
+                            history_days=HISTORY_DAYS if self.svc.s.ai_history_notes else 0)
         if facts is None:
             return {"status": "pending"}
         self._busy.add(key)
@@ -1063,7 +1099,8 @@ class Insights:
         self._new_sig.pop(key, None)
         s = self.svc.s
         system = system_prompt(s.ai_level, s.ai_sentences, s.ai_outlook, s.ai_tile_notes,
-                               s.ai_today_sentences, s.ai_3day_sentences, s.ai_note_sentences)
+                               s.ai_today_sentences, s.ai_3day_sentences, s.ai_note_sentences,
+                               s.ai_history_notes, s.ai_history_sentences)
         errors = []
         try:
             for prov in self.allowed():
@@ -1223,7 +1260,7 @@ class Insights:
 
 def public(st: dict) -> dict:
     """What the browser gets (no internal bookkeeping)."""
-    keep = ("status", "text", "today", "next_3_days", "notes", "provider", "model", "ts", "error", "busy",
+    keep = ("status", "text", "today", "next_3_days", "notes", "history", "provider", "model", "ts", "error", "busy",
             "offline", "limited")
     out = {k: st[k] for k in keep if k in st}
     if "sig" in st or "tried" in st:

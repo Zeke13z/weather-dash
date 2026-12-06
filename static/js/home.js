@@ -29,6 +29,7 @@ function renderInsight(st) {
   const card = $("#ai-card"), text = $("#ai-text"), meta = $("#ai-meta"), out = $("#ai-outlook");
   S.insight = st && st.text ? st : null;
   addTileNotes();
+  addHistoryNotes();
   out.hidden = !(st?.today || st?.next_3_days);
   out.innerHTML = [["Today", st?.today], ["Next 3 days", st?.next_3_days]].filter(([, v]) => v)
     .map(([k, v]) => `<div><b>${k}</b><p>${esc(v)}</p></div>`).join("");
@@ -151,6 +152,17 @@ function renderTiles() {
 // The forecaster's short note under each tile (from the same AI answer as the card).
 const NOTE_KEYS = { "Wind": "wind", "Feels like": "feels_like", "Humidity": "humidity", "Pressure": "pressure",
   "Rain": "rain", "Lightning": "lightning", "Sun & UV": "sun_uv", "Moon": "moon" };
+// ...and under each History chart: the trend and what it means for the forecast.
+const HISTORY_KEYS = { "ch-temp": "temp_dew", "ch-press": "pressure", "ch-wind": "wind", "ch-rain": "rain" };
+function addHistoryNotes() {
+  const notes = S.insight?.history || {};
+  for (const [id, key] of Object.entries(HISTORY_KEYS)) {
+    const card = $(`#${id}`)?.closest(".card");
+    if (!card) continue;
+    card.querySelector(".prof-note")?.remove();
+    if (notes[key]) card.insertAdjacentHTML("beforeend", `<p class="prof-note"><span aria-hidden="true">🎓</span> ${esc(notes[key])}</p>`);
+  }
+}
 function addTileNotes() {
   const notes = S.insight?.notes || {};
   for (const tile of $$("#tiles .tile")) {

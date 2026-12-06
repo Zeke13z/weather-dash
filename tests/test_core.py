@@ -901,3 +901,27 @@ def test_hydrogen_variants_and_missing_default():
     assert insights.rolldown_chain("gemini", "gemini-4-hydrogen", offered[:2] + offered[3:]) == [
         "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]
     assert insights.replacement("claude-opus-4-8", ["claude-opus-5-5"]) == "claude-opus-5-5"
+
+
+def test_history_chart_notes(tmp_path, monkeypatch):
+    from app import insights
+    p = insights.system_prompt("100-200", 3, False, False, history=True, history_n=4)
+    assert '"history"' in p and '"temp_dew"' in p and "last_7_days" in p and "up to 4 sentences" in p
+    assert '"history"' not in insights.system_prompt("100-200", 3, True, True)
+    a = insights.parse_answer('{"insight": "A.", "history": {"pressure": "Falling 3 days.", "made_up": "x", "wind": 2}}', True)
+    assert a["history"] == {"pressure": "Falling 3 days."}
+
+    svc = _insight_service(str(tmp_path))
+    svc.s.gemini_api_key, svc.s.ai_provider = "g" * 30, "gemini"
+    seen = {}
+
+    async def gemini(client, key, model, f, system=None):
+        seen["facts"], seen["system"] = f, system
+        return '{"insight": "Steady.", "history": {"temp_dew": "Dew points up 10 degrees this week."}}'
+
+    monkeypatch.setattr(insights, "ask_gemini", gemini)
+    st = insights.public(asyncio.run(svc.insights.refresh("home")))
+    assert st["history"] == {"temp_dew": "Dew points up 10 degrees this week."}
+    assert "last_7_days" in seen["facts"] and '"history"' in seen["system"]
+    svc.s.ai_history_notes = False
+    assert "history" not in svc.insights.state("home")
