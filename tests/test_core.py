@@ -508,7 +508,7 @@ def test_insight_facts_units_and_fallback(tmp_path, monkeypatch):
     assert st["status"] == "ok" and st["provider"] == "gemini" and "**" not in st["text"]
     assert not ins.due("home")  # cached until the refresh interval or a real change
     pub = insights.public(st)
-    assert "sig" not in pub and "notes" not in pub and not pub["stale"]
+    assert "sig" not in pub and "fallback_errors" not in pub and not pub["stale"]
 
     # Both fail: the last good text stays up, marked stale
     async def bad_gemini(client, key, model, f, system=None):
@@ -560,7 +560,7 @@ def test_model_lists_and_retired_model(tmp_path, monkeypatch):
     async def claude_list(key):
         return [["claude-opus-5-5", "Claude Opus 5.5"], ["claude-haiku-5-5", "Claude Haiku 5.5"]]
 
-    async def gemini_list(client, key):
+    async def gemini_list(client, key, skipped=None):
         raise insights.InsightError("Gemini rejected the API key")
 
     monkeypatch.setattr(insights, "list_claude_models", claude_list)
@@ -592,3 +592,273 @@ def test_model_matching_and_off_migration(tmp_path):
     SettingsStore(s, str(tmp_path / "m.db"))
     assert s.ai_show is False and s.ai_provider in ("claude-first", "gemini-first", "claude", "gemini")
     assert json.loads((tmp_path / "settings.json").read_text()) == {"ai_show": False}
+
+
+def test_ai_limits_presets_and_quota(tmp_path, monkeypatch):
+    from app import insights
+    from app.settings_store import validate
+    # Every preset value passes the Settings validation, and each preset sets every limit field
+    for name, p in insights.LIMIT_PRESETS.items():
+        assert set(p["values"]) == set(insights.LIMIT_FIELDS), name
+        for k, v in p["values"].items():
+            assert validate(k, v) == v
+    svc = _insight_service(str(tmp_path))
+    ins = svc.insights
+    svc.s.anthropic_api_key, svc.s.gemini_api_key = "a" * 30, "g" * 30
+    svc.s.ai_provider = "gemini-first"
+    svc.s.ai_gemini_daily_max = 2
+    calls = []
+
+    async def gemini(client, key, model, f, system=None):
+        calls.append("gemini")
+        return "Gemini says pressure is falling."
+
+    async def claude(key, model, f, system=None):
+        calls.append("claude")
+        return "Claude says pressure is falling.", model, 0.02
+
+    monkeypatch.setattr(insights, "ask_gemini", gemini)
+    monkeypatch.setattr(insights, "ask_claude", claude)
+    for _ in range(3):
+        ins.invalidate()
+        asyncio.run(ins.refresh("home"))
+    # Two Gemini insights, then its daily cap hands over to Claude
+    assert calls == ["gemini", "gemini", "claude"]
+    u = ins.usage.summary()
+    assert u["gemini"]["calls_today"] == 2 and u["claude"]["calls_today"] == 1 and u["claude"]["cost_month"] == 0.02
+    # Counts survive a restart (kept in the history database)
+    assert insights.Usage(svc.db, lambda: "America/Chicago").calls_today("gemini") == 2
+    # Claude monthly budget
+    svc.s.ai_claude_monthly_usd = 0.02
+    assert "budget" in ins.limit_reason("claude") and ins.allowed() == []
+    assert ins.state("home")["limited"] and not ins.due("home")
+    svc.s.ai_claude_monthly_usd = 0
+    svc.s.ai_gemini_daily_max = 0
+
+    # Google says the daily quota is used up: Gemini pauses until midnight Pacific, Claude takes over
+    body = {"error": {"code": 429, "details": [
+        {"@type": "type.googleapis.com/google.rpc.QuotaFailure",
+         "violations": [{"quotaMetric": "generativelanguage.googleapis.com/generate_content_free_tier_requests",
+                         "quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]},
+        {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "41s"}]}}
+    now = time.time()
+    until, daily = insights._gemini_quota_until(body, now)
+    assert daily and 0 < until - now <= 86400 + 10
+
+    async def gemini_quota(client, key, model, f, system=None):
+        raise insights.QuotaError("Gemini's daily quota is used up", until)
+
+    monkeypatch.setattr(insights, "ask_gemini", gemini_quota)
+    calls.clear()
+    ins.invalidate()
+    asyncio.run(ins.refresh("home"))
+    assert calls == ["claude"] and ins.usage.blocked("gemini")
+    assert ins.allowed() == ["claude"]
+    # Added stations can be switched off
+    svc.s.ai_peers = False
+    assert not ins.due("230220")
+    assert insights.claude_cost("claude-haiku-5-5", 1_000_000, 0) == 0.10
+    assert insights.claude_cost("claude-unknown-9", 0, 1_000_000) == 40.0  # unknown: priced high, to be safe
+
+
+def test_ai_limits_review_fixes(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from app import insights
+    from app.settings_store import SettingsStore
+    svc = _insight_service(str(tmp_path))
+    ins = svc.insights
+    svc.s.anthropic_api_key, svc.s.gemini_api_key = "a" * 30, ""
+    svc.s.ai_provider = "claude"
+
+    async def broken(key, model, f, system=None):
+        raise insights.InsightError("Claude rejected the API key")
+
+    monkeypatch.setattr(insights, "ask_claude", broken)
+    asyncio.run(ins.refresh("home"))
+    assert ins.usage.calls_today("claude") == 0  # a failed call doesn't use up the daily cap
+
+    # A pause is lifted by a new key; limit settings don't buy a new insight
+    ins.usage.block("claude", time.time() + 3600, "Claude credit balance is too low")
+    ins.cache["home"] = {"text": "x", "ts": time.time(), "tried": time.time(), "sig": ()}
+    ins.settings_changed({"ai_claude_daily_max", "ai_limit_preset"})
+    assert ins.usage.blocked("claude") and ins.cache["home"]["tried"] > 0
+    ins.settings_changed({"anthropic_api_key"})
+    assert not ins.usage.blocked("claude") and ins.cache["home"]["tried"] == 0
+
+    # Billing problems are recognised from the error body, not just any 429
+    exc = SimpleNamespace(body={"error": {"type": "invalid_request_error",
+                                          "message": "Your credit balance is too low to access the Anthropic API."}})
+    assert insights._claude_billing_problem(exc)
+    assert not insights._claude_billing_problem(SimpleNamespace(body={"error": {"type": "rate_limit_error",
+                                                                                "message": "Number of request tokens has exceeded your per-minute rate limit"}}))
+
+    # Saving just a preset fills in its limits on the server too
+    st = Settings()
+    store = SettingsStore(st, str(tmp_path / "p.db"))
+    store.update({"ai_limit_preset": "gemini-free"})
+    assert st.ai_gemini_daily_max == 18 and st.ai_refresh_minutes == 90 and st.ai_peers is False
+
+
+def test_ai_only_while_someone_is_looking(tmp_path, monkeypatch):
+    from app import insights, main
+    svc = _insight_service(str(tmp_path))
+    svc.s.gemini_api_key, svc.s.ai_provider = "g" * 30, "gemini"
+    calls = []
+
+    async def gemini(client, key, model, f, system=None):
+        calls.append(1)
+        return "Falling pressure."
+
+    monkeypatch.setattr(insights, "ask_gemini", gemini)
+    monkeypatch.setattr(insights.Insights, "check_models", lambda self, force=False: asyncio.sleep(0))
+    # The background minute check makes nothing while "Only while someone is looking" is on
+    assert svc.s.ai_viewers_only
+    asyncio.run(svc.insights.tick())
+    assert calls == []
+    svc.s.ai_viewers_only = False
+    asyncio.run(svc.insights.tick())
+    assert calls == [1]
+    # /api/insight only starts one when a page says someone is viewing (view=1)
+    svc.s.ai_viewers_only = True
+    svc.insights.invalidate()
+    monkeypatch.setattr(main, "svc", svc)
+    kicked = []
+    monkeypatch.setattr(svc.insights, "kick", lambda key: kicked.append(key))
+    from fastapi.routing import APIRoute
+    route = next(r for r in main.app.routes if isinstance(r, APIRoute) and r.path == "/api/insight")
+    asyncio.run(route.endpoint(station="home", view=False))
+    assert kicked == []
+    asyncio.run(route.endpoint(station="home", view=True))
+    assert kicked == ["home"]
+
+
+def test_ai_outlook_and_tile_notes(tmp_path, monkeypatch):
+    from app import insights
+    # The prompt asks for JSON blocks only when they're switched on
+    assert "JSON object" not in insights.system_prompt("100-200", "3", False, False)
+    p = insights.system_prompt("100-200", "3", True, True)
+    assert '"next_3_days"' in p and '"sun_uv"' in p and "fun, true fact" in p
+    # Answers: JSON with blocks, JSON in a code fence, and plain text all work
+    a = insights.parse_answer('```json\n{"insight": "A **front** nears.", "today": "Clouds.", '
+                              '"next_3_days": "Rain Mon.", "notes": {"wind": "Calm.", "made_up": "x", "moon": 5}}\n```')
+    assert a == {"text": "A front nears.", "today": "Clouds.", "next_3_days": "Rain Mon.", "notes": {"wind": "Calm."}}
+    assert insights.parse_answer("Just a sentence.") == {"text": "Just a sentence."}
+    m = insights.moon_info(1796544000)  # 2026-12-06 (a waning crescent, new moon on the 9th)
+    assert m["phase"] == "waning crescent" and 5 <= m["illuminated_pct"] <= 20 and m["days_to_new"] < 4
+
+    svc = _insight_service(str(tmp_path))
+    svc.s.gemini_api_key, svc.s.ai_provider = "g" * 30, "gemini"
+    facts = insights.build_facts(**svc.insights._inputs("home"), units=svc.s.units())
+    assert "phase" in facts["sun_and_moon"]
+
+    async def gemini(client, key, model, f, system=None):
+        assert '"notes"' in system
+        return '{"insight": "Falling pressure.", "today": "Breezy.", "notes": {"pressure": "Falling fast."}}'
+
+    monkeypatch.setattr(insights, "ask_gemini", gemini)
+    st = insights.public(asyncio.run(svc.insights.refresh("home")))
+    assert st["text"] == "Falling pressure." and st["today"] == "Breezy." and st["notes"] == {"pressure": "Falling fast."}
+
+
+def test_parse_answer_edge_cases():
+    import pytest
+    from app import insights
+    # Cut-off JSON: salvage the main text; nothing usable: raise so the backup takes over
+    assert insights.parse_answer('{"insight": "Front coming \\"soon\\".", "today": "Cl', True) == {"text": 'Front coming "soon".'}
+    with pytest.raises(insights.InsightError):
+        insights.parse_answer('{"today": "Cl', True)
+    # Trailing prose with a brace after the object doesn't break it
+    assert insights.parse_answer('{"insight": "A."} trailing } text', True)["text"] == "A."
+    # Empty insight but good blocks: keep the blocks
+    a = insights.parse_answer('{"insight": "", "today": "Sunny.", "notes": {"wind": 3, "rain": "**"}}', True)
+    assert a["text"] == "Sunny." and a["today"] == "Sunny." and a["notes"] == {}
+    assert insights.parse_answer('{"insight": {"a": 1}, "today": "x"}', True)["text"] == "x"
+
+
+def test_model_rolldown_and_sentence_counts(tmp_path, monkeypatch):
+    import time as _t
+    from app import insights
+    # Roll-down order: never a pricier model, no previews or aliases, best first
+    offered = ["gemini-flash-latest", "gemini-4-argon", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite",
+               "gemini-3.1-pro-preview", "gemini-3.1-flash-lite"]
+    assert insights.rolldown_chain("gemini", "gemini-4-argon", offered) == [
+        "gemini-4-argon", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+    assert insights.rolldown_chain("gemini", "gemini-flash-latest", offered)[:2] == ["gemini-flash-latest", "gemini-3.8-flash"]
+    assert insights.rolldown_chain("gemini", "gemini-3.6-flash", offered) == ["gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+    claude = [m[0] for m in insights.CLAUDE_MODELS]
+    assert insights.rolldown_chain("claude", "claude-opus-5-5", claude) == ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
+    assert insights.rolldown_chain("claude", "claude-haiku-5-5", claude) == ["claude-haiku-5-5"]
+
+    # Sentence counts reach the prompt
+    p = insights.system_prompt("100-200", 6, True, True, 1, 4, 3)
+    assert "up to 6 sentences" in p and "exactly 1 sentence" in p and "up to 4 sentences" in p and "up to 3 sentences" in p
+
+    svc = _insight_service(str(tmp_path))
+    svc.s.gemini_api_key, svc.s.ai_provider, svc.s.ai_gemini_model = "g" * 30, "gemini", "gemini-4-argon"
+    svc.s.ai_sentences = 5
+    calls = []
+
+    async def gemini(client, key, model, f, system=None):
+        calls.append(model)
+        assert "up to 5 sentences" in system
+        if model == "gemini-4-argon":
+            raise insights.QuotaError("Gemini's daily quota for gemini-4-argon is used up", _t.time() + 3600, per_model=True)
+        return '{"insight": "From the backup model."}'
+
+    monkeypatch.setattr(insights, "ask_gemini", gemini)
+    st = asyncio.run(svc.insights.refresh("home"))
+    assert calls == ["gemini-4-argon", "gemini-3.8-flash"] and st["model"] == "gemini-3.8-flash"
+    assert st["text"] == "From the backup model."
+    # Next time the paused model is skipped without a call
+    calls.clear()
+    svc.insights.invalidate()
+    asyncio.run(svc.insights.refresh("home"))
+    assert calls == ["gemini-3.8-flash"]
+    assert svc.insights.usage.summary()["gemini"]["paused_models"][0]["model"] == "gemini-4-argon"
+    # Roll-down off: only the picked model, so Gemini counts as limited while it's paused
+    svc.s.ai_model_rolldown = False
+    assert svc.insights.limit_reason("gemini") and svc.insights.allowed() == []
+    svc.s.ai_model_rolldown = True
+    assert svc.insights.allowed() == ["gemini"]
+    # A new key has its own quotas
+    svc.insights.settings_changed({"gemini_api_key"})
+    assert svc.insights.usage.model_blocked("gemini", "gemini-4-argon") is None
+
+
+def test_sentence_setting_migrates_from_old_choice(tmp_path):
+    import json as _json
+    from app.config import Settings
+    from app.settings_store import SettingsStore
+    (tmp_path / "settings.json").write_text(_json.dumps({"ai_sentences": "2"}))
+    s = Settings()
+    SettingsStore(s, str(tmp_path / "settings.json"))
+    assert s.ai_sentences == 2
+
+
+def test_rolldown_review_cases():
+    from app import insights
+    rc = insights.rolldown_chain
+    offered = ["gemini-3.8-flash", "gemini-3.8-flash-001", "gemini-3.8-flash-002", "gemini-3.8-flash-8b",
+               "gemini-3.8-flash-lite", "gemini-3.6-pro", "gemini-3.6-flash"]
+    # never an older but pricier Pro, no snapshots of the same model
+    assert rc("gemini", "gemini-3.8-flash", offered) == ["gemini-3.8-flash", "gemini-3.8-flash-lite", "gemini-3.6-flash"]
+    assert rc("gemini", "gemini-3.8-flash-lite", offered) == ["gemini-3.8-flash-lite"]
+    assert "gemini-3.6-pro" not in rc("gemini", "gemini-flash-latest", offered)
+    assert rc("gemini", "gemini-4-argon", ["gemini-4-argon"] + offered)[1:3] == ["gemini-3.8-flash", "gemini-3.8-flash-lite"]
+
+
+def test_rolldown_skips_model_the_key_cant_use(tmp_path, monkeypatch):
+    from app import insights
+    svc = _insight_service(str(tmp_path))
+    svc.s.gemini_api_key, svc.s.ai_provider, svc.s.ai_gemini_model = "g" * 30, "gemini", "gemini-4-argon"
+    calls = []
+
+    async def gemini(client, key, model, f, system=None):
+        calls.append(model)
+        if model == "gemini-4-argon":
+            raise insights._model_error("Gemini doesn't offer the model 'gemini-4-argon' anymore")
+        return '{"insight": "Fine."}'
+
+    monkeypatch.setattr(insights, "ask_gemini", gemini)
+    st = asyncio.run(svc.insights.refresh("home"))
+    assert calls == ["gemini-4-argon", "gemini-3.8-flash"] and st["text"] == "Fine."

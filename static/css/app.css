@@ -396,3 +396,10 @@ table.cmp td.hi { background: color-mix(in srgb, var(--good) 14%, transparent); 
   color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
 .ai-text { margin: 8px 0 0; font-size: 15.5px; line-height: 1.55; }
 .ai-text.dim { color: var(--text-secondary); font-size: 14px; }
+.ai-outlook { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px 20px; margin-top: 12px;
+  padding-top: 10px; border-top: 1px solid color-mix(in srgb, var(--text-secondary) 20%, transparent); }
+.ai-outlook[hidden] { display: none; }
+.ai-outlook b { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--text-secondary); }
+.ai-outlook p { margin: 3px 0 0; font-size: 14.5px; line-height: 1.5; }
+.prof-note { margin: 10px 0 0; padding-top: 8px; font-size: 12.5px; line-height: 1.45; color: var(--text-secondary);
+  border-top: 1px dashed color-mix(in srgb, var(--text-secondary) 25%, transparent); }

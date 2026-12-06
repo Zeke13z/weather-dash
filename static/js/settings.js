@@ -36,7 +36,34 @@ function current(f) { return f.key in draft ? (draft[f.key] === null ? f.default
 function setDraft(f, value) {
   if (same(value, f.value)) delete draft[f.key];
   else draft[f.key] = value;
+  if (f.key === "ai_limit_preset") applyPreset(value);
+  else if (presetKeys().includes(f.key)) markCustom();
   updateBar();
+}
+
+// AI limits: a preset fills in the limit fields; changing one of them by hand makes it "Custom".
+const presetField = () => fields.find((x) => x.key === "ai_limit_preset");
+const presetKeys = () => Object.keys(Object.values(presetField()?.presets || {})[0] || {});
+function applyPreset(name) {
+  const vals = presetField()?.presets?.[name];
+  if (!vals) return;
+  for (const [k, v] of Object.entries(vals)) {
+    const f = fields.find((x) => x.key === k);
+    if (!f) continue;
+    if (same(v, f.value)) delete draft[k]; else draft[k] = v;
+    delete badInputs[k];
+    // Update just these inputs, so anything half-typed elsewhere on the page stays as it is.
+    const el = $(`#f-${k}`);
+    if (!el) continue;
+    if (f.type === "bool") el.checked = !!v; else { el.value = v; el.classList.remove("bad"); }
+  }
+}
+function markCustom() {
+  const pf = presetField();
+  if (!pf || (pf.key in draft ? draft[pf.key] : pf.value) === "custom") return;
+  if (pf.value === "custom") delete draft[pf.key]; else draft[pf.key] = "custom";
+  const el = $(`#f-${pf.key}`);
+  if (el) el.value = "custom";
 }
 
 function updateBar() {
@@ -68,8 +95,10 @@ function input(f) {
       : info.source === "live" ? `Live list from ${f.provider === "claude" ? "Anthropic" : "Google"}, checked ${new Date(info.checked * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}.`
       : `Built-in list${info.error ? ` (${info.error})` : " (save an API key to get the live list)"}.`;
     const warn = info && !info.chosen_offered ? ` <b>Your pick isn't offered anymore; using ${esc(info.using)} until you choose.</b>` : "";
+    const chain = info?.chain?.length > 1 ? `<br>On rate limits it rolls down to: ${info.chain.slice(1).map(esc).join(", ")}.` : "";
+    const other = info?.not_text?.length ? `<br>Also on your key, but not usable for text answers here: ${info.not_text.map(esc).join(", ")}.` : "";
     return `<select class="in" id="${id}">${opts.map(([m, label]) => `<option value="${esc(m)}" ${m === v ? "selected" : ""}>${esc(label)}${label !== m ? ` · ${esc(m)}` : ""}</option>`).join("")}</select>
-      <div class="faint small" style="margin-top:4px">${esc(note)}${warn} <button type="button" class="link" data-models-refresh>Check for new models</button></div>`;
+      <div class="faint small" style="margin-top:4px">${esc(note)}${warn} <button type="button" class="link" data-models-refresh>Check for new models</button>${chain}${other}</div>`;
   }
   if (f.type === "secret") {
     // Write-only: the server never sends a saved key back, only whether one is saved.
@@ -117,6 +146,26 @@ function render() {
   wire();
   wireModelRefresh(document);
   showInsightStatus();
+  showUsage();
+}
+
+// Under "Limits preset": what's been used today and this month, and any pause.
+async function showUsage() {
+  const row = $('[data-key="ai_limit_preset"] .s-label');
+  if (!row) return;
+  let u;
+  try { u = await api("/api/ai-usage"); } catch { return; }
+  $("#ai-usage")?.remove();
+  const t = (ts) => new Date(ts * 1000).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
+  const parts = [
+    `Today: Gemini ${u.gemini.calls_today}${u.limits.gemini_daily ? ` of ${u.limits.gemini_daily}` : ""}, Claude ${u.claude.calls_today}${u.limits.claude_daily ? ` of ${u.limits.claude_daily}` : ""} insights.`,
+    `Claude this month: about $${u.claude.cost_month.toFixed(2)}${u.limits.claude_monthly_usd ? ` of $${u.limits.claude_monthly_usd}` : ""} (${u.claude.calls_month} insights).`,
+  ];
+  for (const p of ["gemini", "claude"]) {
+    if (u[p].paused_until) parts.push(`${p === "gemini" ? "Gemini" : "Claude"} paused until ${t(u[p].paused_until)}: ${u[p].paused_why}.`);
+    for (const m of u[p].paused_models || []) parts.push(`${m.model} paused until ${t(m.until)} (rate limit)${u.rolldown ? "; the next model down answers meanwhile" : ""}.`);
+  }
+  row.insertAdjacentHTML("beforeend", `<div id="ai-usage" class="small" style="margin-top:4px">${parts.map(esc).join("<br>")}</div>`);
 }
 
 let aiPoll;
@@ -146,12 +195,13 @@ async function showInsightStatus() {
   const msg = st.status === "off" ? "Hidden, and no AI calls are made." : st.status === "no-key" ? "Not running: no API key saved yet."
     : st.busy ? "Asking the AI now…"
     : st.status === "offline" ? "Waiting: the station has no recent readings."
-    : st.status === "pending" ? "Getting the first insight…"
+    : st.status === "limited" ? `Paused: ${st.limited}.`
+    : st.status === "pending" ? "Ready. The first insight is made when a home page is opened."
     : st.error && !st.stale ? `Last try failed: ${st.error}`
     : `Working. Last insight ${new Date(st.ts * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} from ${st.model || st.provider}${st.stale ? ` (latest refresh failed: ${st.error})` : ""}.`;
   if (msg) row.insertAdjacentHTML("beforeend", `<div id="ai-status" class="small" style="margin-top:4px">${esc(msg)}</div>`);
   // Still working (e.g. just after saving a key): check again shortly, so the line shows the real result.
-  if (st.busy || st.status === "pending") { clearTimeout(aiPoll); aiPoll = setTimeout(showInsightStatus, 5000); }
+  if (st.busy) { clearTimeout(aiPoll); aiPoll = setTimeout(showInsightStatus, 5000); }
 }
 
 function wire() {
@@ -279,6 +329,7 @@ function wire() {
   $$("[data-reset]").forEach((b) => b.addEventListener("click", () => {
     const f = fields.find((x) => x.key === b.dataset.reset);
     draft[f.key] = null;
+    if (presetKeys().includes(f.key)) markCustom();
     updateBar();
     render();
   }));

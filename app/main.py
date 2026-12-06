@@ -211,11 +211,13 @@ async def bootstrap(station: str = STATION_Q):
 
 
 @app.get("/api/insight")
-async def insight(station: str = STATION_Q):
-    """The AI weather insight for a station (cached; refreshed in the background when due)."""
+async def insight(station: str = STATION_Q, view: bool = False):
+    """The AI weather insight for a station (cached). view=true means someone is looking at it
+    (an open, visible home page): only then is a new one made when due."""
     from .insights import public
     pick = _Pick(station)
-    svc.insights.kick(pick.key)
+    if view:
+        svc.insights.kick(pick.key)
     return {"station": pick.key, **public(svc.insights.state(pick.key))}
 
 
@@ -226,6 +228,15 @@ async def ai_models(refresh: bool = False):
     if refresh and settings.ai_show:  # hidden means no calls to the AI providers at all
         return await svc.insights.check_models(force=True)
     return svc.insights.model_lists()
+
+
+@app.get("/api/ai-usage")
+async def ai_usage():
+    """AI insights used today / this month per provider, the limits, and any pause (quota used up)."""
+    return {**svc.insights.usage.summary(),
+            "limits": {"gemini_daily": settings.ai_gemini_daily_max, "claude_daily": settings.ai_claude_daily_max,
+                       "claude_monthly_usd": settings.ai_claude_monthly_usd},
+            "rolldown": settings.ai_model_rolldown}
 
 
 @app.get("/api/wind-trace")

@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import UNIT_CHOICES, Place, Settings
-from .insights import LEVELS, PROVIDERS, SENTENCES
+from .insights import LEVELS, LIMIT_PRESET_CHOICES, LIMIT_PRESETS, PROVIDERS
 from .peers import MAX_PEERS, clean_entry
 
 # key, label, group, type, extra
@@ -62,14 +62,44 @@ FIELDS: list[dict[str, Any]] = [
     {"key": "ai_claude_model", "label": "Claude model", "group": "AI insight", "type": "model", "provider": "claude", "live": True,
      "help": "The list comes live from Anthropic, so new models show up and retired ones drop off. Rough cost at the hourly default: Opus about 1-2 cents per insight ($5-15 a month), Sonnet about half, Haiku well under $1 a month."},
     {"key": "ai_gemini_model", "label": "Gemini model", "group": "AI insight", "type": "model", "provider": "gemini", "live": True,
-     "help": "The list comes live from Google. gemini-flash-latest always points at Google's newest Flash model."},
+     "help": "The list comes live from Google. gemini-flash-latest always points at Google's newest Flash model; Gemini 4 Argon is Google's top reasoning model."},
+    {"key": "ai_model_rolldown", "label": "Roll down on rate limits", "group": "AI insight", "type": "bool", "live": True,
+     "help": "Use the model picked above first. When it hits a rate limit or its daily quota, try the next lower model of the same AI (never a pricier one), and go back to the top one once its quota resets. Gemini's free quota is per model, so this gets more insights a day. Off: only the picked model."},
     {"key": "ai_level", "label": "Explanation level", "group": "AI insight", "type": "choice", "live": True,
      "choices": LEVELS, "help": "How the professor explains it, like a college course level."},
-    {"key": "ai_sentences", "label": "Length", "group": "AI insight", "type": "choice", "live": True,
-     "choices": SENTENCES},
-    {"key": "ai_refresh_minutes", "label": "Insight refresh (min)", "group": "AI insight", "type": "int",
+    {"key": "ai_sentences", "label": "Sentences: main explanation", "group": "AI insight", "type": "int",
+     "min": 1, "max": 10, "live": True, "help": "At most this many sentences for the professor's overall look at the weather."},
+    {"key": "ai_today_sentences", "label": "Sentences: today's outlook", "group": "AI insight", "type": "int",
+     "min": 1, "max": 6, "live": True, "help": "For the Today part of the outlook."},
+    {"key": "ai_3day_sentences", "label": "Sentences: 3-day outlook", "group": "AI insight", "type": "int",
+     "min": 1, "max": 8, "live": True, "help": "For the Next 3 days part of the outlook."},
+    {"key": "ai_note_sentences", "label": "Sentences: each tile note", "group": "AI insight", "type": "int",
+     "min": 1, "max": 5, "live": True, "help": "For each professor's note on the weather tiles. Longer answers cost a little more per call."},
+    {"key": "ai_outlook", "label": "Today and 3-day outlook", "group": "AI insight", "type": "bool", "live": True,
+     "help": "Adds a short outlook for today and the next 3 days to the forecaster's card."},
+    {"key": "ai_tile_notes", "label": "Professor's notes on the tiles", "group": "AI insight", "type": "bool", "live": True,
+     "help": "A short note on the Wind, Feels like, Humidity, Pressure, Rain, Lightning, Sun & UV and Moon tiles: what the reading means for the forecast, or a fun fact when nothing much is happening. Comes in the same AI call, so it doesn't add calls (each answer is a bit longer)."},
+    {"key": "ai_limit_preset", "label": "Limits preset", "group": "AI limits", "type": "choice", "live": True,
+     "choices": LIMIT_PRESET_CHOICES, "presets": {k: v["values"] for k, v in LIMIT_PRESETS.items()},
+     "help": "Picking one fills in the limits below; change any of them to make your own. Gemini's free tier allows only about 20 requests a day per model (Google changes it; see aistudio.google.com > Usage). If Google or Anthropic says a quota is used up, the app pauses that provider until it resets and uses the other one."},
+    {"key": "ai_viewers_only", "label": "Only while someone is looking", "group": "AI limits", "type": "bool", "live": True,
+     "help": "On: a new insight is made only while a home page is open and visible on some screen, so nothing is spent when nobody's reading. Off: your station's insight stays fresh around the clock."},
+    {"key": "ai_refresh_minutes", "label": "Insight refresh (min)", "group": "AI limits", "type": "int",
      "min": 30, "max": 360, "live": True,
-     "help": "A new insight at least this often. It also refreshes early (at most every 15 min, 8 times a day) when the pressure trend, wind direction, rain, lightning or rain chances change and stay changed for 10 minutes."},
+     "help": "A new insight at least this often (each station being viewed)."},
+    {"key": "ai_early_max", "label": "Early refreshes per day", "group": "AI limits", "type": "int",
+     "min": 0, "max": 24, "live": True,
+     "help": "Extra insights when the pressure trend, wind, rain, lightning or rain chances change and stay changed for 10 minutes (at most every 15 min). 0 = only on the schedule."},
+    {"key": "ai_peers", "label": "Insights for added stations", "group": "AI limits", "type": "bool", "live": True,
+     "help": "When you view another station on the home page, it gets its own insight (more calls)."},
+    {"key": "ai_gemini_daily_max", "label": "Gemini: most insights per day", "group": "AI limits", "type": "int",
+     "min": 0, "max": 10000, "live": True,
+     "help": "0 = no limit. The day ends at midnight Pacific, when Google resets its quota. When reached, Claude is used if it has a key."},
+    {"key": "ai_claude_daily_max", "label": "Claude: most insights per day", "group": "AI limits", "type": "int",
+     "min": 0, "max": 10000, "live": True, "help": "0 = no limit."},
+    {"key": "ai_claude_monthly_usd", "label": "Claude: monthly budget (US$)", "group": "AI limits", "type": "float",
+     "min": 0, "max": 1000, "step": 0.5, "live": True,
+     "help": "0 = no budget. Estimated from the tokens each answer used and Anthropic's list prices; the month starts on the 1st (UTC). Set a hard limit in console.anthropic.com too."},
     {"key": "airports", "label": "Airports", "group": "Aviation", "type": "airports", "live": True,
      "help": "ICAO codes for the aviation page, e.g. KDAL."},
     {"key": "metar_ident", "label": "Station METAR identifier", "group": "Aviation", "type": "ident", "live": True,
@@ -276,6 +306,10 @@ class SettingsStore:
         """Apply {key: value}; value None resets to the default. All-or-nothing.
         Returns (changed keys, restart_needed)."""
         cleaned: dict[str, Any] = {}
+        preset = changes.get("ai_limit_preset")
+        if isinstance(preset, str) and preset in LIMIT_PRESETS:
+            # A preset fills in any limit the same save doesn't set itself.
+            changes = {**LIMIT_PRESETS[preset]["values"], **changes}
         for k, raw in changes.items():
             cleaned[k] = None if raw is None else validate(k, raw)
         changed: set[str] = set()
