@@ -59,8 +59,8 @@ Short definitions of words used in this guide:
 **Weather Dash** is a website that runs on the owner's home server (Unraid, in Docker). It shows weather from the owner's **Tempest weather station**, plus forecasts and airport weather.
 
 Who it's for:
-- **Zeke** (the owner) has an aviation weather background and wants deep detail: pressure, density altitude, METARs, and soundings.
-- **His wife** wants simple answers: is it cold, will it rain, what's the week like.
+- **The owner** has an aviation weather background and wants deep detail: pressure, density altitude, METARs, and soundings.
+- **Everyone else at home** wants simple answers: is it cold, will it rain, what's the week like.
 
 There are three pages:
 - **Home (`/`)**: a 3D picture of the current sky, today's numbers, a 3/7/10-day outlook, other cities, a radar and lightning map, history charts, and records.
@@ -240,7 +240,7 @@ The camera faces south. Add `?at=17:15` to the page address to preview the sky a
 
 ### 5.3 Compare page
 
-`/compare` puts your station next to the public Tempest stations added on the Settings page ("Other Tempest stations", up to 8; paste a number like `230220` or a `tempestwx.com/station/230220/` link). It shows a card per station with temperature, conditions and a **comfort score**, a "Nicest weather right now" banner, and a side-by-side table where the best value in each row is highlighted.
+`/compare` puts your station next to the public Tempest stations added on the Settings page ("Other Tempest stations", up to 8; paste a number like `123456` or a `tempestwx.com/station/123456/` link). It shows a card per station with temperature, conditions and a **comfort score**, a "Nicest weather right now" banner, and a side-by-side table where the best value in each row is highlighted.
 
 The score (in `peers.py`, `comfort_score`) starts at 100 and takes off points for: feels-like below 65° or above 78° (2 per degree, up to 50), dew point above 60° (up to 25), wind over 10 kt or gusts over 20 kt (up to 30), rain in the last hour (25) or earlier today (5), lightning within 10 SM in the last hour (30) or any in the last hour (10), and UV of 8 or more (5). Readings older than 20 minutes aren't scored. The page explains this in plain words at the bottom, so keep both in sync.
 
@@ -285,7 +285,7 @@ A "Forecaster's take" card under the 3D sky: a short explanation from an AI play
 - **Sentences** (whole numbers, the most the AI may write): main explanation (1–10, default 3), today's outlook (1–6, default 2), 3-day outlook (1–8, default 3), each tile note (1–5, default 2), and each history note (1–6, default 3). An old saved "Length" choice carries over as the main number.
 - **Today and 3-day outlook** (on by default): two short outlooks under the main explanation on the card.
 - **Professor's notes on the tiles** (on by default): a 🎓 note at the bottom of the Wind, Feels like, Humidity, Pressure, Rain, Lightning, Sun & UV and Moon tiles. Each says what the reading means for the current or coming forecast, or gives a fun, true fact about that topic when nothing much is happening (UV 0 at night, no rain, calm wind).
-- **Professor's notes on the history charts** (on by default, Zeke's request): a 🎓 note under the Temperature & dew point, Sea-level pressure, Wind and Rain charts. Each reads the trend in the station's own history (the last 7 days, day by day, plus the last 24 hours in 3-hour blocks) and explains what it means as it carries into today, the next 3 days and the week, and whether the forecast agrees. With this on, the model also gets `last_7_days` (daily high/low, dew point range, sea-level pressure range, average wind, peak gust, rain) and a 7-day forecast instead of 4 days. The note stays the same when you switch the chart's range.
+- **Professor's notes on the history charts** (on by default, the owner's request): a 🎓 note under the Temperature & dew point, Sea-level pressure, Wind and Rain charts. Each reads the trend in the station's own history (the last 7 days, day by day, plus the last 24 hours in 3-hour blocks) and explains what it means as it carries into today, the next 3 days and the week, and whether the forecast agrees. With this on, the model also gets `last_7_days` (daily high/low, dew point range, sea-level pressure range, average wind, peak gust, rain) and a 7-day forecast instead of 4 days. The note stays the same when you switch the chart's range.
 - All of it comes from **one AI call**: with outlook or notes on, the model answers with a JSON object (`insight`, `today`, `next_3_days`, `notes`, `history`), parsed by `parse_answer()`. A plain-text answer still works and becomes just the main text. Gemini is asked for JSON output directly. Answers are longer, so each call costs a bit more (roughly double the output for Claude), but there are no extra calls.
 
 **Limits (⚙ Settings → AI limits):**
@@ -295,7 +295,7 @@ A "Forecaster's take" card under the 3D sky: a short explanation from an AI play
   - *Claude, about $5 a month* / *about $15 a month:* a monthly budget.
   - *Frugal:* 8 a day per provider, a refresh every 3 hours, $2 a month.
   - *No extra limits.*
-- **Only while someone is looking** (on by default, Zeke's request): a new insight is made only while a home page is open and visible. The page asks `/api/insight?view=1` on load, every 5 minutes, and when its tab becomes visible again; a hidden tab doesn't ask, and the Settings page asks without `view`. So with nobody reading, nothing is spent. Turned off, the server keeps your station's insight fresh around the clock.
+- **Only while someone is looking** (on by default, the owner's request): a new insight is made only while a home page is open and visible. The page asks `/api/insight?view=1` on load, every 5 minutes, and when its tab becomes visible again; a hidden tab doesn't ask, and the Settings page asks without `view`. So with nobody reading, nothing is spent. Turned off, the server keeps your station's insight fresh around the clock.
 - **Fields:** insight refresh (30–360 min), early refreshes per day (0–24), insights for added stations (on/off), Gemini most per day, Claude most per day, and Claude monthly budget in US$ (0 = no limit).
 - **Counting:** `Usage` in `insights.py` counts calls per day and Claude's estimated spend per month (tokens × the list prices in `CLAUDE_PRICES`; unknown models are priced high). The counts live in the history database (`meta` key `ai_usage`), so a restart doesn't reset them. Gemini's day ends at midnight Pacific, when Google resets its quota. Claude's day ends at the station's midnight, and its month starts on the 1st (UTC).
 - **Provider limits:** when Google answers "quota used up" (HTTP 429 with a per-day quota) the app pauses that Gemini model until midnight Pacific; a per-minute limit pauses it for the retry delay. Anthropic's rate limit pauses that Claude model for its retry time (about 2 minutes). Either way the next model down is tried (see "Roll down on rate limits"); the provider counts as limited only when every model in its roll-down is paused. Model pauses are kept in `Usage` (`block_model`), and a new key clears them; a spend limit or empty credit balance pauses it for 6 hours, then it tries again. Saving a new key, model or provider order lifts a pause right away. Only answered calls count toward the caps, and saving limit settings never triggers a new (paid) insight. While one provider is paused or over its limit, the other one is used. If neither can be used, the card says why.
@@ -360,12 +360,12 @@ The full list with comments is in `.env.example`. The real token is also stored 
 
 ## 7. Running and deploying
 
-**On Unraid (the normal way): an Unraid template.** Since 2026-12-06 Zeke's container is managed by Unraid's Docker page (not the command line), so it shows a version, has an autostart switch, and every setting can be changed with **Edit**.
+**On Unraid (the normal way): an Unraid template.** Since 2026-12-06 the owner's container is managed by Unraid's Docker page (not the command line), so it shows a version, has an autostart switch, and every setting can be changed with **Edit**.
 1. The image is `ghcr.io/zeke13z/weather-dash:latest`, built by GitHub on every push to `main`. The package must be **public** (GitHub → Packages → weather-dash → Package settings → Change visibility) so Unraid can download it without a login. It holds no secrets.
-2. Copy `unraid/weather-dash.xml` to `/boot/config/plugins/dockerMan/templates-user/my-weather-dash.xml`, then **Docker → Add Container → Template: weather-dash**. Fill in the Tempest token (a masked field), the web port (Zeke: `8765`, because 8080 is taken) and the time zone. Data = `/mnt/user/appdata/weather-dash`. Network is host (needed for the hub's UDP broadcasts).
+2. Copy `unraid/weather-dash.xml` to `/boot/config/plugins/dockerMan/templates-user/my-weather-dash.xml`, then **Docker → Add Container → Template: weather-dash**. Fill in the Tempest token (a masked field), the web port (use another, such as `8765`, if 8080 is taken) and the time zone. Data = `/mnt/user/appdata/weather-dash`. Network is host (needed for the hub's UDP broadcasts).
 3. Less common options can go in `/mnt/user/appdata/weather-dash/.env` (the "Extra settings file", `ENV_FILE=/data/.env`); template values win over it. Almost everything else is on the app's own ⚙ Settings page.
-4. Open `http://<server-ip>:<PORT>` or click **WebUI** on the Docker page. Zeke's is `http://192.168.50.125:8765`.
-5. Moving an existing command-line setup: `unraid/install-template.sh` writes the template from `weather-dash-src/.env` (token, port, time zone, cities, airports; the token is never printed) and copies the other `.env` lines to `/data/.env`. Then stop and remove the old container and **Add Container → weather-dash → Apply**. Turn **Autostart** on. Zeke's server was moved this way on 2026-12-06; the history and settings in `/mnt/user/appdata/weather-dash` were kept.
+4. Open `http://<server-ip>:<PORT>` or click **WebUI** on the Docker page.
+5. Moving an existing command-line setup: `unraid/install-template.sh` writes the template from `weather-dash-src/.env` (token, port, time zone, cities, airports; the token is never printed) and copies the other `.env` lines to `/data/.env`. Then stop and remove the old container and **Add Container → weather-dash → Apply**. Turn **Autostart** on. The owner's server was moved this way on 2026-12-06; the history and settings in `/mnt/user/appdata/weather-dash` were kept.
 
 **The old way (command line):** `/mnt/user/appdata/weather-dash-src` + `./update.sh` builds a local image and runs it with plain `docker`. Unraid shows such a container as "3rd Party" and can't edit it, so don't mix the two: if you switch, stop and remove the old container first (the data folder stays).
 
@@ -373,7 +373,7 @@ The full list with comments is in `.env.example`. The real token is also stored 
 - press **⚙ Settings → Software version → Check for updates → Install update and restart** (the page reloads in about a minute), or
 - restart the `weather-dash` container from the Unraid Docker page.
 
-It does **not** check on a timer; Zeke asked for updates only when he triggers them. Turn it off with the "Update when the container starts" setting (or `AUTO_UPDATE=false`).
+It does **not** check on a timer; the owner asked for updates only when they trigger them. Turn it off with the "Update when the container starts" setting (or `AUTO_UPDATE=false`).
 
 Safety net: a new version is "pending" until it has run for 60 seconds or shuts down cleanly (`app/updates.py` then marks it "good"). If the container starts again while a version is still pending (it crashed), the launcher marks that commit "bad", goes back to the last good version, and won't try it again unless someone presses "Install update" for it. State lives in `/data/code/state.json`. The two newest good versions are kept.
 
@@ -447,7 +447,7 @@ Open ⚙ Settings, go to "Alerts", change the number, and save.
 
 ## 11. Future ideas
 
-Ideas that fit this project. Agents: add new ones here, and suggest them to Zeke when they're relevant. Mark one **(proposed)** once suggested, and move it to the change log once built.
+Ideas that fit this project. Agents: add new ones here, and suggest them to the owner when they're relevant. Mark one **(proposed)** once suggested, and move it to the change log once built.
 
 | Idea | What it gives | Effort |
 |---|---|---|
@@ -471,6 +471,9 @@ Ideas that fit this project. Agents: add new ones here, and suggest them to Zeke
 ## 12. Change log
 
 Newest first. **Add an entry for every push to `main`** (see the rules below).
+
+### 2026-12-06 · Privacy sweep
+- Removed personal details from the repo: the home server's LAN address, the owner's and family members' names in the guide, and a real nearby station number in tests and examples (now `123456`). No tokens, keys or emails were ever committed. Keep it that way: examples use made-up station numbers and `<server-ip>`.
 
 ### 2026-12-06 · Unraid template
 - weather-dash now runs from an **Unraid template** (`unraid/weather-dash.xml`) instead of the command line, so the Docker page shows its version and autostart and can edit it. The template gained "Auto update" and "Extra settings file" (`/data/.env`) fields. See [7](#7-running-and-deploying).
@@ -512,7 +515,7 @@ Newest first. **Add an entry for every push to `main`** (see the rules below).
 ### 2026-12-06 · Self-updating container
 - The container now starts through `launcher.py`, which downloads the newest `main` from GitHub on every start or restart and rolls back a version that crashes before it has run for a minute.
 - ⚙ Settings has a new **Software version** panel: shows the running version, **Check for updates** lists what's new, **Install update and restart** applies it. Also a "Update when the container starts" setting (`AUTO_UPDATE`).
-- No timer: updates happen only on a restart or the button, as Zeke asked. `./update.sh` is only needed when the `Dockerfile` or `launcher.py` change.
+- No timer: updates happen only on a restart or the button, as the owner asked. `./update.sh` is only needed when the `Dockerfile` or `launcher.py` change.
 
 ### 2026-12-06 · Compare weather with other Tempest stations
 - New ⚙ setting "Other Tempest stations": add public stations by number or tempestwx.com link. The lookup fills in the name and location.
@@ -545,8 +548,8 @@ Every agent or person who changes this repo must follow these:
 1. **Document anything that matters.** If a change affects what the user sees or does, or something the next agent needs to understand (a new file, setting, endpoint, data source, design decision or behavior), update the matching section of this guide **in the same commit or PR**. For example, code design goes under [2. Code](#2-code). Small fixes that change nothing for the user or the next agent (typos, tweaks, refactors with the same behavior) don't need an entry.
 2. **Log it.** For every documented change, add a change log entry in [section 12](#12-change-log): the date, a short title, and 1 to 3 plain-language bullets.
 3. **Settings belong on the Settings page.** Anything a user might want to change must be editable on the ⚙ Settings page (see [section 6](#6-settings)), not only in `.env`. Secrets are the exception, except user-owned API keys, which go in write-only `secret` fields (see [5.7](#57-ai-insight-home-page)).
-4. **Keep the idea list going.** When you spot a useful related idea, add it to [11. Future ideas](#11-future-ideas) and suggest it to Zeke.
+4. **Keep the idea list going.** When you spot a useful related idea, add it to [11. Future ideas](#11-future-ideas) and suggest it to the owner.
 5. **Write plainly.** Assume a high school graduate is reading: short sentences, explain jargon the first time, and give steps as numbered lists.
 6. **Keep it short.** Link to files instead of pasting code.
 7. **No secrets.** Never put tokens or passwords in this file or anywhere in the repo.
-8. **Check the AI model lists on every update.** The Settings page gets its model lists live from Anthropic and Google, but `CLAUDE_MODELS` and `GEMINI_MODELS` in `app/insights.py` are the built-in backup. On every update, compare them with the providers' current model pages, add new models, remove retired ones, and update the "Last checked" date in that file (Zeke's request, 2026-12-06).
+8. **Check the AI model lists on every update.** The Settings page gets its model lists live from Anthropic and Google, but `CLAUDE_MODELS` and `GEMINI_MODELS` in `app/insights.py` are the built-in backup. On every update, compare them with the providers' current model pages, add new models, remove retired ones, and update the "Last checked" date in that file (the owner's request, 2026-12-06).

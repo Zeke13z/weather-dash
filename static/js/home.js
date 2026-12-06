@@ -4,7 +4,7 @@ import { timeChart } from "./charts.js";
 import { WeatherMap } from "./map.js";
 
 const S = { current: null, rapid: null, forecast: null, places: [], airports: [], station: null, records: null, days: 7, hours: 24 };
-// Which station this page shows: "home" or an added station's number (?station=230220).
+// Which station this page shows: "home" or an added station's number (?station=123456).
 const PEER = VIEW !== "home";
 const q = (path) => withStation(path);
 let scene = null;

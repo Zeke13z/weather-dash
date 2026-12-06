@@ -180,22 +180,22 @@ def test_settings_rejects_bad_numbers_and_types():
 
 def test_parse_station_ref():
     from app.peers import parse_station_ref
-    assert parse_station_ref("230220") == 230220
-    assert parse_station_ref("https://tempestwx.com/station/230220/") == 230220
-    assert parse_station_ref("tempestwx.com/station/230220/grid") == 230220
-    assert parse_station_ref("  https://tempestwx.com/map/230220/32.9/-96.7/12 ") == 230220
+    assert parse_station_ref("123456") == 123456
+    assert parse_station_ref("https://tempestwx.com/station/123456/") == 123456
+    assert parse_station_ref("tempestwx.com/station/123456/grid") == 123456
+    assert parse_station_ref("  https://tempestwx.com/map/123456/40.0/-100.0/12 ") == 123456
     assert parse_station_ref("") is None and parse_station_ref("hello") is None and parse_station_ref("0") is None
 
 
 def test_stations_setting_validation():
     import pytest
     from app.settings_store import validate
-    v = validate("tempest_stations", [{"id": "230220", "name": " Lake ", "lat": 33, "lon": -96.5,
-                                       "device_id": 1247952, "elev_m": 160}])
-    assert v == [{"id": 230220, "name": "Lake", "lat": 33.0, "lon": -96.5, "elev_m": 160.0, "device_id": 1247952, "timezone": None}]
+    v = validate("tempest_stations", [{"id": "123456", "name": " Lake ", "lat": 33, "lon": -96.5,
+                                       "device_id": 7654321, "elev_m": 160}])
+    assert v == [{"id": 123456, "name": "Lake", "lat": 33.0, "lon": -96.5, "elev_m": 160.0, "device_id": 7654321, "timezone": None}]
     assert validate("tempest_stations", [{"id": 5}])[0]["name"] == "Station 5"
     assert validate("tempest_stations", [{"id": 5, "lat": float("nan"), "device_id": True}])[0]["lat"] is None
-    for bad in ([{"id": 1}, {"id": 1}], [{"id": "x"}], [{"id": -3}], "230220", [{"id": i} for i in range(1, 10)]):
+    for bad in ([{"id": 1}, {"id": 1}], [{"id": "x"}], [{"id": -3}], "123456", [{"id": i} for i in range(1, 10)]):
         with pytest.raises(ValueError):
             validate("tempest_stations", bad)
 
@@ -219,7 +219,7 @@ def test_peer_feed_and_compare():
     s = Settings()
     s.tempest_token = "x"
     s.db_path = os.path.join(tempfile.mkdtemp(), "peer.db")
-    s.tempest_stations = [{"id": 230220, "name": "Lake", "lat": 33.0, "lon": -96.5, "elev_m": 160, "device_id": 777}]
+    s.tempest_stations = [{"id": 123456, "name": "Lake", "lat": 33.0, "lon": -96.5, "elev_m": 160, "device_id": 777}]
     svc = Service(s)
     svc.station.station_id, svc.station.device_id = 1, 555
     now = int(time.time())
@@ -238,7 +238,7 @@ def test_peer_feed_and_compare():
     assert abs(peer["temp_f"] - 74.8) < 0.1 and abs(peer["dew_f"] - 67.8) < 0.1
     assert abs(peer["rain_today_in"] - 0.039) < 0.001 and 29 < peer["pressure_inhg"] < 30.5
     assert 14 < peer["distance_mi"] < 17 and peer["score"] is not None
-    assert cmp["best_ids"] and set(cmp["best_ids"]) <= {1, 230220}
+    assert cmp["best_ids"] and set(cmp["best_ids"]) <= {1, 123456}
 
 
 def test_station_metar_build():
@@ -287,7 +287,7 @@ def test_station_metar_service_home_and_peer():
     s = Settings()
     s.tempest_token = "x"
     s.db_path = os.path.join(tempfile.mkdtemp(), "sm.db")
-    s.tempest_stations = [{"id": 230220, "name": "Lake", "lat": 33.0, "lon": -96.5, "elev_m": 160, "device_id": 777}]
+    s.tempest_stations = [{"id": 123456, "name": "Lake", "lat": 33.0, "lon": -96.5, "elev_m": 160, "device_id": 777}]
     svc = Service(s)
     svc.station.station_id, svc.station.device_id = 1, 555
     now = int(time.time())
@@ -296,17 +296,17 @@ def test_station_metar_service_home_and_peer():
         asyncio.run(svc.handle_message({"type": "obs_st", "device_id": 555, "obs": [ob], "_source": "websocket"}))
     h10, h60 = svc.station_metar("home", 10), svc.station_metar("home", 60)
     assert h10["count"] == 10 and h60["count"] == 60 and h10["metar"].startswith("METAR TMPS ")
-    assert svc.station_metar("230220", 10)["metar"] is None  # no readings yet
+    assert svc.station_metar("123456", 10)["metar"] is None  # no readings yet
     ob = [now, 1, 3, 5, 180, 3, 990, 21, 50, 0, 0, 0, 0, 0, 0, 0, 2.6, 1, 0, 0, 0, 0]
     asyncio.run(svc.handle_peer_message({"type": "obs_st", "device_id": 777, "obs": [ob], "summary": {}}))
-    p = svc.station_metar("230220", 60)
-    assert p["metar"].startswith("METAR T220 ") and p["note"] and [c["id"] for c in p["choices"]] == ["home", "230220"]
+    p = svc.station_metar("123456", 60)
+    assert p["metar"].startswith("METAR T456 ") and p["note"] and [c["id"] for c in p["choices"]] == ["home", "123456"]
     # The same station on the home page: live numbers, its own history file, renamed name.
     asyncio.run(svc.handle_peer_message({"type": "evt_strike", "device_id": 777, "evt": [now, 12, 100]}))
-    v = svc.station_view(svc.peer("230220"))
+    v = svc.station_view(svc.peer("123456"))
     assert v["station"]["name"] == "Lake" and abs(v["current"]["temp_f"] - 69.8) < 0.1
     assert v["history_rows"] == 1 and v["current"]["lightning"]["last_ts"] == now
-    assert os.path.exists(os.path.join(os.path.dirname(s.db_path), "peers", "230220.db"))
+    assert os.path.exists(os.path.join(os.path.dirname(s.db_path), "peers", "123456.db"))
     assert "plain" in v["forecast"] and svc.peer("1") is None and svc.peer("999") is None
 
 
@@ -315,7 +315,7 @@ def test_wind_trace():
     s = Settings()
     s.tempest_token = "x"
     s.db_path = os.path.join(tempfile.mkdtemp(), "wt.db")
-    s.tempest_stations = [{"id": 230220, "name": "Lake", "lat": 33.0, "lon": -96.5, "elev_m": 160, "device_id": 777}]
+    s.tempest_stations = [{"id": 123456, "name": "Lake", "lat": 33.0, "lon": -96.5, "elev_m": 160, "device_id": 777}]
     svc = Service(s)
     svc.station.station_id, svc.station.device_id = 1, 555
     now = int(time.time())
@@ -326,7 +326,7 @@ def test_wind_trace():
     assert t1["source"] == "3-second" and 19 <= len(t1["samples"]) <= 21 and t5["minutes"] == 5 and len(t5["samples"]) >= 99
     ob = [now, 1, 3, 5, 180, 3, 990, 21, 50, 0, 0, 0, 0, 0, 0, 0, 2.6, 1, 0, 0, 0, 0]
     asyncio.run(svc.handle_peer_message({"type": "obs_st", "device_id": 777, "obs": [ob], "summary": {}}))
-    p = svc.wind_trace(svc.peer("230220"), 3)
+    p = svc.wind_trace(svc.peer("123456"), 3)
     assert p["source"] == "1-minute" and len(p["samples"]) == 1 and p["samples"][0]["dir"] == 180
 
 
@@ -656,7 +656,7 @@ def test_ai_limits_presets_and_quota(tmp_path, monkeypatch):
     assert ins.allowed() == ["claude"]
     # Added stations can be switched off
     svc.s.ai_peers = False
-    assert not ins.due("230220")
+    assert not ins.due("123456")
     assert insights.claude_cost("claude-haiku-5-5", 1_000_000, 0) == 0.10
     assert insights.claude_cost("claude-unknown-9", 0, 1_000_000) == 40.0  # unknown: priced high, to be safe
 

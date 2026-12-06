@@ -95,7 +95,7 @@ Everyday settings can be changed on the ⚙ **Settings page** in the browser. Th
 | `TEMPEST_TOKEN` | (none) | Required for real data |
 | `TEMPEST_STATION_ID` | first station | If your token sees more than one |
 | `CITIES` | `Coppell, TX:32.9546:-97.0150` | `Name:lat:lon;Name:lat:lon` |
-| `TEMPEST_STATIONS` | (none) | Other public Tempest stations to compare, e.g. `230220,12345` (or add them on the Settings page) |
+| `TEMPEST_STATIONS` | (none) | Other public Tempest stations to compare, e.g. `123456,12345` (or add them on the Settings page) |
 | `AIRPORTS` | `KF46,KDAL,KDFW` | Known runways are built in for these three |
 | `UNITS_TEMP` / `UNITS_WIND` / `UNITS_PRESSURE` / `UNITS_RAIN` / `UNITS_DISTANCE` / `UNITS_ALTITUDE` | `F` / `kt` / `inHg` / `in` / `SM` / `ft` | Display units (also on the Settings page). Options: `C`; `mph`, `km/h`, `m/s`; `hPa`, `mmHg`; `mm`; `mi`, `km`, `NM`; `m` |
 | `MAP_BASE` | `auto` | Map background: `auto` (CARTO), `osm`, `satellite`, `topo`, `esri-gray`, `esri-dark`. None need an API key. |
