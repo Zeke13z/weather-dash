@@ -758,3 +758,18 @@ def test_ai_outlook_and_tile_notes(tmp_path, monkeypatch):
     monkeypatch.setattr(insights, "ask_gemini", gemini)
     st = insights.public(asyncio.run(svc.insights.refresh("home")))
     assert st["text"] == "Falling pressure." and st["today"] == "Breezy." and st["notes"] == {"pressure": "Falling fast."}
+
+
+def test_parse_answer_edge_cases():
+    import pytest
+    from app import insights
+    # Cut-off JSON: salvage the main text; nothing usable: raise so the backup takes over
+    assert insights.parse_answer('{"insight": "Front coming \\"soon\\".", "today": "Cl', True) == {"text": 'Front coming "soon".'}
+    with pytest.raises(insights.InsightError):
+        insights.parse_answer('{"today": "Cl', True)
+    # Trailing prose with a brace after the object doesn't break it
+    assert insights.parse_answer('{"insight": "A."} trailing } text', True)["text"] == "A."
+    # Empty insight but good blocks: keep the blocks
+    a = insights.parse_answer('{"insight": "", "today": "Sunny.", "notes": {"wind": 3, "rain": "**"}}', True)
+    assert a["text"] == "Sunny." and a["today"] == "Sunny." and a["notes"] == {}
+    assert insights.parse_answer('{"insight": {"a": 1}, "today": "x"}', True)["text"] == "x"

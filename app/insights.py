@@ -19,6 +19,7 @@ import hashlib
 import json
 import logging
 import math
+import re
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
@@ -78,6 +79,7 @@ _LEVEL_TEXT = {
 }
 
 
+JSON_MARKER = "Answer with only a JSON object"
 NOTE_TOPICS = {
     "wind": "Wind", "feels_like": "Feels like", "humidity": "Humidity", "pressure": "Pressure",
     "rain": "Rain", "lightning": "Lightning", "sun_uv": "Sun and UV", "moon": "Moon",
@@ -120,7 +122,7 @@ def _blocks_prompt(outlook: bool, notes: bool) -> str:
                     "the current or coming forecast. When a tile has nothing interesting going on (for example UV "
                     "0 at night, no rain, no lightning, calm wind), give a fun, true fact about that topic instead, "
                     "at the same course level. Don't repeat the same idea in two notes")
-    return ("\n\nAnswer with only a JSON object (no code fence, no other text) with these keys:\n- "
+    return ("\n\n" + JSON_MARKER + " (no code fence, no other text) with these keys:\n- "
             + "\n- ".join(keys) + "\nEvery value is plain text following the rules above.")
 
 
@@ -139,31 +141,52 @@ def moon_info(ts: float) -> dict:
     to_full = ((0.5 - f) % 1) * synodic
     to_new = ((1 - f) % 1) * synodic
     return {"phase": name, "illuminated_pct": round(illum * 100), "age_days": round(age, 1),
-            "days_to_full": round(to_full, 1), "days_to_new": round(to_new, 1)}
+            "days_to_full": round(to_full), "days_to_new": round(to_new), "note": "approximate (mean lunar month)"}
 
 
-def parse_answer(raw: str) -> dict:
-    """The model's answer as {"text", "today", "next_3_days", "notes"}. A plain-text answer
-    (or one that isn't valid JSON) becomes just the main text."""
+def _soft(v: Any, limit: int) -> Optional[str]:
+    """Cleaned text, or None when it isn't usable text (never raises)."""
+    if not isinstance(v, str):
+        return None
+    v = " ".join(v.replace("**", "").split())
+    return v[:limit] or None
+
+
+def parse_answer(raw: str, want_json: bool = False) -> dict:
+    """The model's answer as {"text", "today", "next_3_days", "notes"}.
+    A plain-text answer (no JSON at all) becomes just the main text. When the answer is JSON but
+    can't be read (for example it was cut off), raise, so the backup provider or a retry takes over
+    rather than showing raw JSON on the card."""
     raw = (raw or "").strip()
+    start = raw.find("{")
     data = None
-    if "{" in raw:
-        body = raw[raw.find("{"):raw.rfind("}") + 1]
+    if start >= 0:
         try:
-            data = json.loads(body)
+            data, _ = json.JSONDecoder().raw_decode(raw, start)
         except ValueError:
             data = None
     if not isinstance(data, dict):
+        if raw.startswith("{") or raw.startswith("```") or (want_json and start >= 0):
+            m = re.search(r'"insight"\s*:\s*("(?:[^"\\]|\\.)*")', raw)
+            text = _soft(json.loads(m.group(1)), 900) if m else None
+            if text:
+                return {"text": text}  # salvage the main text from a cut-off answer
+            raise InsightError("couldn't read the model's answer")
         return {"text": _clean(raw)}
-    out: dict[str, Any] = {"text": _clean(str(data.get("insight") or ""))}
+    out: dict[str, Any] = {}
     for k in ("today", "next_3_days"):
-        v = data.get(k)
-        if isinstance(v, str) and v.strip():
-            out[k] = _clean(v)[:600]
+        v = _soft(data.get(k), 600)
+        if v:
+            out[k] = v
     notes = data.get("notes")
     if isinstance(notes, dict):
-        out["notes"] = {k: _clean(v)[:400] for k, v in notes.items()
-                        if k in NOTE_TOPICS and isinstance(v, str) and v.strip()}
+        out["notes"] = {k: t for k, t in ((k, _soft(v, 400)) for k, v in notes.items() if k in NOTE_TOPICS) if t}
+    text = _soft(data.get("insight"), 900)
+    if not text:
+        if not out:
+            raise InsightError("the model sent back an empty answer")
+        text = out.get("today") or "Here's the forecaster's outlook."
+    out["text"] = text
     return out
 
 
@@ -516,8 +539,9 @@ async def ask_claude(key: str, model: str, facts: dict, system: str = SYSTEM) ->
     u = getattr(resp, "usage", None)
     tokens_in = sum(getattr(u, k, 0) or 0 for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
     cost = claude_cost(used, tokens_in, getattr(u, "output_tokens", 0) or 0)
-    if resp.stop_reason == "refusal":
-        err = InsightError("Claude declined this request")
+    if resp.stop_reason in ("refusal", "max_tokens"):
+        err = InsightError("Claude declined this request" if resp.stop_reason == "refusal"
+                           else "Claude's answer was cut off")
         err.cost = cost  # billed all the same
         raise err
     return _raw("".join(b.text for b in resp.content if b.type == "text")), used, cost
@@ -531,7 +555,7 @@ async def ask_gemini(client: httpx.AsyncClient, key: str, model: str, facts: dic
         "systemInstruction": {"parts": [{"text": system}]},
         "contents": [{"role": "user", "parts": [{"text": _prompt(facts)}]}],
         "generationConfig": {"maxOutputTokens": 6000,
-                             **({"responseMimeType": "application/json"} if '"insight"' in system else {})},
+                             **({"responseMimeType": "application/json"} if JSON_MARKER in system else {})},
     }
     try:
         # The key goes in a header, never in the URL, so it can't end up in a log line.
@@ -565,6 +589,8 @@ async def ask_gemini(client: httpx.AsyncClient, key: str, model: str, facts: dic
     if not cands:
         reason = (data.get("promptFeedback") or {}).get("blockReason")
         raise InsightError(f"Gemini returned no answer{f' ({reason})' if reason else ''}")
+    if cands[0].get("finishReason") == "MAX_TOKENS":
+        raise InsightError("Gemini's answer was cut off")
     parts = (cands[0].get("content") or {}).get("parts") or []
     return _raw("".join(p.get("text", "") for p in parts if not p.get("thought")))
 
@@ -808,6 +834,12 @@ class Insights:
         if not hit:
             st = "offline" if offline else "limited" if limited else "pending"
             return {"status": st, "busy": key in self._busy, "limited": limited}
+        hit = dict(hit)
+        if not s.ai_outlook:  # switched off since this answer: don't keep showing it
+            hit.pop("today", None)
+            hit.pop("next_3_days", None)
+        if not s.ai_tile_notes:
+            hit.pop("notes", None)
         return {"status": "ok" if hit.get("text") else "error", **hit, "busy": key in self._busy,
                 "offline": offline, "limited": limited}
 
@@ -907,7 +939,7 @@ class Insights:
                         model = self.model_for("gemini")
                         text = await ask_gemini(self.svc.client, s.gemini_api_key, model, facts, system)
                         self.usage.record("gemini")
-                    answer = parse_answer(text)
+                    answer = parse_answer(text, want_json=JSON_MARKER in system)
                 except QuotaError as exc:
                     self.usage.block(prov, exc.until, str(exc))
                     name, msg = ("Claude" if prov == "claude" else "Gemini"), str(exc)
