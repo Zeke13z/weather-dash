@@ -32,6 +32,8 @@ FIELDS: list[dict[str, Any]] = [
      "help": "Public Tempest stations to compare with yours. Paste a station number or a tempestwx.com/station/… link."},
     {"key": "airports", "label": "Airports", "group": "Aviation", "type": "airports", "live": True,
      "help": "ICAO codes for the aviation page, e.g. KDAL."},
+    {"key": "metar_ident", "label": "Station METAR identifier", "group": "Aviation", "type": "ident", "live": True,
+     "help": "4 letters or numbers printed at the start of your station's METAR on the Aviation page. Made up, so it can't be mistaken for a real airport."},
     {"key": "mag_declination", "label": "Magnetic declination (°E)", "group": "Aviation", "type": "float",
      "min": -30, "max": 30, "step": 0.1, "live": True,
      "help": "Converts magnetic runway headings to true for crosswinds. About 2.7°E around Dallas."},
@@ -107,6 +109,11 @@ def validate(key: str, raw: Any) -> Any:
         if len(v) > 60:
             raise ValueError(f"{f['label']}: 60 characters max")
         return v or "Home"
+    if t == "ident":
+        v = str(raw or "").strip().upper()
+        if not re.fullmatch(r"[A-Z0-9]{4}", v):
+            raise ValueError(f"{f['label']}: exactly 4 letters or numbers")
+        return v
     if t == "airports":
         items = raw if isinstance(raw, list) else str(raw).replace(" ", ",").split(",")
         out = []

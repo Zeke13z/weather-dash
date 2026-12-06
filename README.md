@@ -4,7 +4,7 @@ A locally hosted dashboard for a Tempest weather station. It shows a live 3D sky
 
 - **Home page** (`/`): current conditions over a 3D scene, a plain-English summary, 3/7/10-day outlook, next 24 hours, other cities (Coppell, TX by default), radar + lightning map, history charts (24 h to 1 yr), and station records.
 - **Compare page** (`/compare`): your station next to other public Tempest stations you add (by number or tempestwx.com link), with a "nicest weather right now" score and a side-by-side table.
-- **Aviation page** (`/aviation`): altimeter, pressure and density altitude, dew point spread, estimated cloud base, 1/3/6/12/24 h pressure tendency, wind rose, model Skew-T and winds/temps aloft, plus METAR, TAF, flight category and runway crosswinds for KF46, KDAL and KDFW.
+- **Aviation page** (`/aviation`): altimeter, pressure and density altitude, dew point spread, estimated cloud base, 1/3/6/12/24 h pressure tendency, wind rose, model Skew-T and winds/temps aloft, plus METAR, TAF, flight category and runway crosswinds for KF46, KDAL and KDFW. A **Station METAR** coded from your own station's readings (or an added station's) over the last 10 or 60 minutes.
 - **Units**: °F, knots, inHg, feet, statute miles.
 - **Alerts**: lightning within 10 SM, freezing (now or forecast), high wind, and active NWS alerts for your location.
 - **Themes**: Auto (light while the sun is up, dark after civil twilight), Light or Dark.
@@ -92,6 +92,7 @@ Everyday settings can be changed on the ⚙ **Settings page** in the browser. Th
 | `CITIES` | `Coppell, TX:32.9546:-97.0150` | `Name:lat:lon;Name:lat:lon` |
 | `TEMPEST_STATIONS` | (none) | Other public Tempest stations to compare, e.g. `230220,12345` (or add them on the Settings page) |
 | `AIRPORTS` | `KF46,KDAL,KDFW` | Known runways are built in for these three |
+| `METAR_IDENT` | `TMPS` | 4-character ident used in the Station METAR |
 | `BACKFILL_DAYS` | `365` | History downloaded on first start, 1 call per day |
 | `ALERT_LIGHTNING_SM` / `ALERT_GUST_KT` / `ALERT_FREEZE_F` | 10 / 30 / 32 | Alert thresholds |
 | `TEMPEST_USE_UDP` | `true` | Needs `network_mode: host` |

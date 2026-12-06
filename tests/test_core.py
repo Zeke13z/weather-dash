@@ -238,3 +238,46 @@ def test_peer_feed_and_compare():
     assert abs(peer["rain_today_in"] - 0.039) < 0.001 and 29 < peer["pressure_inhg"] < 30.5
     assert 14 < peer["distance_mi"] < 17 and peer["score"] is not None
     assert cmp["best_ids"] and set(cmp["best_ids"]) <= {1, 230220}
+
+
+def test_station_metar_build():
+    from app import stationmetar as sm
+    now = 1796538000
+    rows = [{"ts": now - 540 + i * 60, "wind_avg": 5.0, "wind_gust": 13.0 if i == 5 else 7.0,
+             "wind_dir": 350 if i % 2 else 10, "station_mb": 990.0, "temp_c": 21.6, "rh": 60,
+             "rain_mm": 0.3, "precip_type": 1, "strike_count": 1 if i == 9 else 0, "strike_dist_km": 7}
+            for i in range(10)]
+    r = sm.build(rows, ident="TMPS", elev_m=180, window_min=10, now=now, rain_last_hr_mm=3.0, pressure_3h_mb=991.2)
+    m = r["metar"]
+    assert m.startswith("METAR TMPS 060620Z AUTO 36010G25KT +TSRA 22/14 A2985 RMK")
+    assert "PK WND 35025/0616" in m and "T02160135" in m and "P0012" in m and "57012" in m
+    calm = sm.build([{"ts": now, "wind_avg": 0.2, "wind_dir": 100, "temp_c": -0.4, "rh": 90, "station_mb": 1000}],
+                    ident="TMPS", elev_m=100, window_min=10, now=now)["metar"]
+    assert "00000KT" in calm and " M00/M02 " in calm and "+TS" not in calm
+    # Light and variable: VRB. Strong and swinging 60+: ddd + dddVddd.
+    swing = [{"ts": now - 60 * i, "wind_avg": 2.0, "wind_dir": d} for i, d in enumerate([90, 160, 120, 100])]
+    assert " VRB04KT " in sm.build(sorted(swing, key=lambda r: r["ts"]), ident="TMPS", elev_m=0, window_min=10, now=now)["metar"]
+    strong = [{"ts": now - 60 * i, "wind_avg": 6.0, "wind_dir": d} for i, d in enumerate([90, 160, 120, 100])]
+    assert " 12012KT 090V160 " in sm.build(sorted(strong, key=lambda r: r["ts"]), ident="TMPS", elev_m=0, window_min=10, now=now)["metar"]
+    assert sm.build([], ident="TMPS", elev_m=0, window_min=10)["metar"] is None
+
+
+def test_station_metar_service_home_and_peer():
+    from app.service import Service
+    s = Settings()
+    s.tempest_token = "x"
+    s.db_path = os.path.join(tempfile.mkdtemp(), "sm.db")
+    s.tempest_stations = [{"id": 230220, "name": "Lake", "lat": 33.0, "lon": -96.5, "elev_m": 160, "device_id": 777}]
+    svc = Service(s)
+    svc.station.station_id, svc.station.device_id = 1, 555
+    now = int(time.time())
+    for i in range(70):
+        ob = [now - 60 * (69 - i), 1, 3, 5, 180, 3, 990, 20 + i / 70, 50, 0, 0, 0, 0, 0, 0, 0, 2.6, 1]
+        asyncio.run(svc.handle_message({"type": "obs_st", "device_id": 555, "obs": [ob], "_source": "websocket"}))
+    h10, h60 = svc.station_metar("home", 10), svc.station_metar("home", 60)
+    assert h10["count"] == 10 and h60["count"] == 60 and h10["metar"].startswith("METAR TMPS ")
+    assert svc.station_metar("230220", 10)["metar"] is None  # no readings yet
+    ob = [now, 1, 3, 5, 180, 3, 990, 21, 50, 0, 0, 0, 0, 0, 0, 0, 2.6, 1, 0, 0, 0, 0]
+    asyncio.run(svc.handle_peer_message({"type": "obs_st", "device_id": 777, "obs": [ob], "summary": {}}))
+    p = svc.station_metar("230220", 60)
+    assert p["metar"].startswith("METAR T220 ") and p["note"] and [c["id"] for c in p["choices"]] == ["home", "230220"]

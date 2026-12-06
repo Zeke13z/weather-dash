@@ -16,6 +16,7 @@ from .config import KNOWN_AIRPORTS, Airport, Settings
 from .db import History
 from .external import External, decode_metar
 from . import peers as peerlib
+from . import stationmetar
 from .tempest import RateLimiter, TempestRest, udp_listener, websocket_loop
 
 log = logging.getLogger("service")
@@ -90,6 +91,7 @@ class Service:
         self._airport_models: dict[str, dict] = {}
         # Other people's stations (Compare page): latest obs per station id, model per id.
         self.peer_obs: dict[int, dict] = {}
+        self.peer_hist: dict[int, list[dict]] = {}  # last ~3.5 h of rows per station (Station METAR)
         self._peer_models: dict[int, dict] = {}
         self.peer_ws_status = "off"
         self._peer_task: Optional[asyncio.Task] = None
@@ -404,6 +406,7 @@ class Service:
                 self._peer_retry_at = 0.0
             keep = {p["id"] for p in self.s.tempest_stations}
             self.peer_obs = {k: v for k, v in self.peer_obs.items() if k in keep}
+            self.peer_hist = {k: v for k, v in self.peer_hist.items() if k in keep}
             self._restart_peer_feed()
         if refresh_models and self.s.tempest_stations:
             await self._safe(self.poll_models(), "open-meteo")
@@ -439,6 +442,11 @@ class Service:
         if old and old["ob"][0] >= ob[0]:
             return
         self.peer_obs[peer["id"]] = {"ob": list(ob), "summary": msg.get("summary") or {}, "at": time.time()}
+        hist = self.peer_hist.setdefault(peer["id"], [])
+        hist.append(stationmetar.row_from_obs(ob))
+        cutoff = ob[0] - 3.5 * 3600
+        while hist and hist[0]["ts"] < cutoff:
+            hist.pop(0)
         self.publish("compare", self.compare())
 
     def compare(self) -> dict:
@@ -490,6 +498,44 @@ class Service:
         return {"rows": rows, "best_ids": best_ids,
                 "feed": self.peer_ws_status if not self.s.is_demo else "demo",
                 "error": self.errors.get("peers")}
+
+    def station_metar(self, station: str = "home", window_min: int = 10) -> dict:
+        """A METAR-style report built from your station's (or an added station's) readings."""
+        window = 60 if window_min >= 60 else 10
+        choices = [{"id": "home", "name": self.station.name}] + [
+            {"id": str(p["id"]), "name": p.get("name") or f"Station {p['id']}"}
+            for p in self.s.tempest_stations if p["id"] != self.station.station_id]
+        base = {"window_min": window, "station": station, "choices": choices}
+        if station in ("home", "", str(self.station.station_id)):
+            latest = self.db.latest_ts()
+            if not latest:
+                return {**base, "metar": None, "reason": "No readings yet"}
+            start = latest - window * 60 + 1
+            rows = [dict(r) for r in self.db.conn.execute(
+                "SELECT * FROM obs WHERE ts BETWEEN ? AND ? ORDER BY ts", (start, latest)).fetchall()]
+            out = stationmetar.build(
+                rows, ident=self.s.metar_ident, elev_m=self.station.elev_m, window_min=window,
+                strikes=self.db.strikes_since(start), rain_last_hr_mm=self.db.rain_since(latest - 3599),
+                pressure_3h_mb=self.db.value_near("station_mb", latest - 10800))
+            return {**base, **out, "name": self.station.name}
+        p = next((x for x in self.s.tempest_stations if str(x["id"]) == station), None)
+        if not p:
+            return {**base, "metar": None, "reason": "That station isn't in your list"}
+        hist = self.peer_hist.get(p["id"], [])
+        if not hist:
+            return {**base, "metar": None, "name": p.get("name"),
+                    "reason": "Waiting for this station's readings (about one a minute)"}
+        end = hist[-1]["ts"]
+        rows = [r for r in hist if r["ts"] > end - window * 60]
+        old = [r for r in hist if abs(r["ts"] - (end - 10800)) <= 600]
+        summary = (self.peer_obs.get(p["id"]) or {}).get("summary") or {}
+        out = stationmetar.build(
+            rows, ident=f"T{str(p['id'])[-3:]:0>3}", elev_m=p.get("elev_m"), window_min=window,
+            rain_last_hr_mm=summary.get("precip_total_1h"),
+            pressure_3h_mb=old[0]["station_mb"] if old else None)
+        covered = (end - hist[0]["ts"]) / 60 + 1
+        note = None if covered >= window else f"Only {round(covered)} min of readings so far (history starts when the app does)"
+        return {**base, **out, "name": p.get("name"), "note": note}
 
     # ---- third party --------------------------------------------------------
 

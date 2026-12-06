@@ -130,6 +130,8 @@ class Settings:
         {"id": int(x)} for x in _env("TEMPEST_STATIONS").replace(";", ",").split(",") if x.strip().isdigit()][:8])
     airports: list[str] = field(default_factory=lambda: [
         a.strip().upper() for a in _env("AIRPORTS", "KF46,KDAL,KDFW").split(",") if a.strip()])
+    # Identifier printed in the Station METAR (a made-up one: the station isn't an airport).
+    metar_ident: str = field(default_factory=lambda: (_env("METAR_IDENT", "TMPS").upper()[:4] or "TMPS"))
     mag_declination: float = field(default_factory=lambda: _float("MAG_DECLINATION", 2.7))
 
     # Fallback location (used in demo mode or if the station has no coordinates).

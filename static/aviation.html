@@ -47,6 +47,13 @@
     </section>
 
     <section>
+      <div class="section-head"><h2>Station METAR</h2><span class="sub">Built from Tempest readings, not an official report</span>
+        <select class="in short" id="sm-station" aria-label="Station"></select>
+        <div class="seg" role="group" aria-label="Averaging window"><button data-smw="10">Last 10 min</button><button data-smw="60">Last 60 min</button></div></div>
+      <div class="card" id="sm-card"></div>
+    </section>
+
+    <section>
       <div class="section-head"><h2>Upper air</h2><span class="sub" id="ua-sub">Model sounding over the station (Open-Meteo)</span>
         <div class="seg" role="group" aria-label="Sounding hour" id="ua-hours"></div></div>
       <div class="grid av-row">

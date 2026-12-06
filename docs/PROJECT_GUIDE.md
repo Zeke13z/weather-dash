@@ -17,6 +17,7 @@ This is the master lookup file for anyone, human or AI, who works on this projec
 | Understand the weather math | [4. Weather math](#4-weather-math) |
 | Change how the pages look | [5. Pages and design](#5-pages-and-design) |
 | Compare with other people's Tempest stations | [5.3 Compare page](#53-compare-page) |
+| Understand the Station METAR on the Aviation page | [5.4 Station METAR](#54-station-metar-aviation-page) |
 | Change a setting (cities, airports, alerts) | [6. Settings](#6-settings): use the ⚙ Settings page |
 | Run or deploy it | [7. Running and deploying](#7-running-and-deploying) |
 | Test a change | [8. Testing](#8-testing) |
@@ -94,6 +95,7 @@ Open-Meteo, AWC, NWS ─┘        │
 | `wx.py` | All weather formulas and unit conversions. It has no network or database code. | Fixing or adding a formula |
 | `db.py` | The SQLite history: saving observations and lightning strikes, and queries for charts, daily totals and records. | Changing what's stored or queried |
 | `peers.py` | Other people's Tempest stations for the Compare page: reading a station number or link, turning their live readings into compare rows, and the comfort score. No network code. | Changing the Compare page numbers or the score |
+| `stationmetar.py` | Builds the "Station METAR" on the Aviation page from your station's (or an added station's) readings over the last 10 or 60 minutes, following METAR coding rules. No network code. | Changing how the station METAR is coded |
 | `mock.py` | Demo mode: a fake station, forecast and METARs, used when there's no token. | Improving the demo |
 | `main.py` | The web server: page routes, the JSON API, and the live stream. | Adding an API endpoint |
 
@@ -105,6 +107,7 @@ Important functions in `service.py`:
 - `alerts()` handles lightning, freeze, wind and NWS alerts.
 - `backfill()` downloads past days, remembers which days are done, and resumes after a restart.
 - `peers_changed()` fills in names and locations for added stations, then restarts their live feed. `handle_peer_message()` stores their readings. `compare()` builds the Compare page.
+- `station_metar()` gathers the readings for the Station METAR (home: the history database; added stations: the last 3.5 hours kept in memory from their live feed) and calls `stationmetar.build()`.
 
 API endpoints (all in `main.py`; all return JSON):
 
@@ -123,6 +126,7 @@ API endpoints (all in `main.py`; all return JSON):
 | `/api/geocode?q=` | City search for the Settings page (Open-Meteo geocoding) |
 | `/api/tempest-station?q=` | Looks up a public Tempest station by number or tempestwx.com link (1 REST call) |
 | `/api/compare` | Your station and each added station, with comfort scores |
+| `/api/station-metar?station=home&window=10` | A METAR-style report built from a station's own readings. `station` is `home` or an added station's number; `window` is 10 or 60 minutes. |
 | `/api/stream` | The live push stream. Event names: `current`, `wind`, `strike`, `precip_start`, `forecast`, `alerts`, `places`, `airports`, `compare` |
 | `/healthz` | Docker health check |
 
@@ -225,6 +229,20 @@ The camera faces south. Add `?at=17:15` to the page address to preview the sky a
 `/compare` puts your station next to the public Tempest stations added on the Settings page ("Other Tempest stations", up to 8; paste a number like `230220` or a `tempestwx.com/station/230220/` link). It shows a card per station with temperature, conditions and a **comfort score**, a "Nicest weather right now" banner, and a side-by-side table where the best value in each row is highlighted.
 
 The score (in `peers.py`, `comfort_score`) starts at 100 and takes off points for: feels-like below 65° or above 78° (2 per degree, up to 50), dew point above 60° (up to 25), wind over 10 kt or gusts over 20 kt (up to 30), rain in the last hour (25) or earlier today (5), lightning within 10 SM in the last hour (30) or any in the last hour (10), and UV of 8 or more (5). Readings older than 20 minutes aren't scored. The page explains this in plain words at the bottom, so keep both in sync.
+
+### 5.4 Station METAR (Aviation page)
+
+The Aviation page has a **Station METAR** card that writes a METAR from the Tempest readings. A dropdown picks your station or any added station, and a toggle picks **Last 10 min** or **Last 60 min** (both choices are remembered in the browser).
+
+How it's coded (`app/stationmetar.py`):
+- **Ident** is the ⚙ setting "Station METAR ident" (default `TMPS`, any 4 letters/digits). Added stations use `T` plus the last 3 digits of their number.
+- **Wind** is the vector average over the window. A gust is shown when the peak beats the mean by 10 kt or more. If the direction swings 60° or more: `VRB` at 6 kt or less, otherwise a `dddVddd` group.
+- **Weather**: rain intensity from the last 10 minutes even in 60-minute mode (under 0.10 in/hr light, over 0.30 heavy), `GR` for hail, `TS` for lightning within 5 SM, `VCTS` for 5–10 SM, and `LTG DSNT` in remarks beyond that.
+- **Temperature/dew point** and the **altimeter** are averages over the window.
+- **Remarks**: `TEMPEST NO VIS OR SKY SENSOR`, peak wind (25 kt or more), `SLP`, hourly rain `P`, the exact `T` group, and the 3-hour pressure tendency `5appp` (home only).
+- **Not included**: visibility and sky cover, because a Tempest has no visibility sensor or ceilometer. It is not an official observation.
+
+Added stations only have readings since the app last started (their past data can't be downloaded with our token), so the card says when it covers less time than asked.
 
 ---
 
@@ -356,6 +374,11 @@ Ideas that fit this project. Agents: add new ones here, and suggest them to Zeke
 ## 12. Change log
 
 Newest first. **Add an entry for every push to `main`** (see the rules below).
+
+### 2026-12-06 · Station METAR on the Aviation page
+- New **Station METAR** card: a METAR coded from your station's readings, or any added station's, over the last 10 or 60 minutes. See [5.4](#54-station-metar-aviation-page).
+- New ⚙ setting "Station METAR ident" (`METAR_IDENT`, default `TMPS`).
+- New endpoint `/api/station-metar`.
 
 ### 2026-12-06 · Compare weather with other Tempest stations
 - New ⚙ setting "Other Tempest stations": add public stations by number or tempestwx.com link. The lookup fills in the name and location.

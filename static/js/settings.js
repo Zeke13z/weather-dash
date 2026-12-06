@@ -33,6 +33,7 @@ function input(f) {
     return `<input class="in" type="number" id="${id}" value="${esc(v)}" min="${f.min}" max="${f.max}" step="${f.step || 1}">`;
   }
   if (f.type === "text") return `<input class="in" type="text" id="${id}" value="${esc(v)}" maxlength="60">`;
+  if (f.type === "ident") return `<input class="in short" type="text" id="${id}" value="${esc(v)}" maxlength="4" style="text-transform:uppercase">`;
   if (f.type === "airports") {
     return `<div class="chips" id="${id}">${v.map((a) => `<span class="chip on">${esc(a)}<button type="button" data-del="${esc(a)}" aria-label="Remove ${esc(a)}">×</button></span>`).join("")}
       <input class="in short" placeholder="Add (e.g. KADS)" maxlength="4" data-add></div>`;
@@ -84,6 +85,16 @@ function wire() {
         updateBar();
       });
     } else if (f.type === "text") el.addEventListener("input", () => setDraft(f, el.value.trim() || "Home"));
+    else if (f.type === "ident") {
+      el.addEventListener("input", () => {
+        const v = el.value.trim().toUpperCase();
+        const ok = /^[A-Z0-9]{4}$/.test(v);
+        el.classList.toggle("bad", !ok);
+        if (ok) setDraft(f, v); else delete draft[f.key];
+        badInputs[f.key] = !ok;
+        updateBar();
+      });
+    }
     else if (f.type === "airports") {
       el.addEventListener("click", (e) => {
         const a = e.target.dataset.del;

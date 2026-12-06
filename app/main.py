@@ -119,6 +119,12 @@ async def tempest_station(q: str = Query(..., min_length=1, max_length=200)):
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
+@app.get("/api/station-metar")
+async def station_metar(station: str = Query("home", max_length=20), window: int = Query(10, ge=1, le=60)):
+    """METAR-style report from Tempest readings: mean of the last 10 or 60 minutes."""
+    return svc.station_metar(station, window)
+
+
 @app.get("/api/compare")
 async def compare():
     return svc.compare()

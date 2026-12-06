@@ -168,6 +168,35 @@ async function renderTrends() {
     { name: "Gust", color: "var(--series-2)", width: 1.5, values: pts.map((p) => [p.t, p.gust_kt]) }] });
 }
 
+// ---------- station METAR ----------
+const SM = { station: "home", window: 10 };
+try { SM.window = +(localStorage.getItem("wd-smw") || 10) === 60 ? 60 : 10; SM.station = localStorage.getItem("wd-sms") || "home"; } catch { /* private mode */ }
+
+async function renderStationMetar() {
+  let d;
+  try { d = await api(`/api/station-metar?station=${encodeURIComponent(SM.station)}&window=${SM.window}`); }
+  catch { $("#sm-card").innerHTML = `<div class="muted">Station METAR unavailable.</div>`; return; }
+  const sel = $("#sm-station");
+  if (!d.choices.some((c) => c.id === SM.station)) { SM.station = "home"; return renderStationMetar(); }
+  sel.innerHTML = d.choices.map((c) => `<option value="${esc(c.id)}" ${c.id === SM.station ? "selected" : ""}>${esc(c.name)}</option>`).join("");
+  sel.hidden = d.choices.length < 2;
+  $$("[data-smw]").forEach((b) => b.setAttribute("aria-pressed", String(+b.dataset.smw === SM.window)));
+  if (!d.metar) { $("#sm-card").innerHTML = `<div class="muted">${esc(d.reason || "No readings yet")}</div>`; return; }
+  const x = d.decoded;
+  const age = x.age_s > 1200 ? ` <span class="warn-text">(latest reading ${Math.round(x.age_s / 60)} min old)</span>` : "";
+  $("#sm-card").innerHTML = `
+    <div class="raw">${esc(d.metar)}</div>
+    <div class="kv" style="margin-top:12px">
+      ${kv("Wind", esc(x.wind || "--"))}${kv("Weather", esc(x.weather))}
+      ${kv("Temp / dew", `${fmt.t(x.temp_f)} / ${fmt.t(x.dew_f)}`)}${kv("Altimeter", fmt.inhg(x.altimeter_inhg))}
+      ${kv("Peak gust", Number.isFinite(x.peak_gust_kt) ? `${fmt.kt(x.peak_gust_kt)} kt` : "--")}${kv("Rain in window", `${fmt.rain(x.rain_window_in)} in`)}
+      ${kv("Nearest lightning", Number.isFinite(x.closest_lightning_sm) ? `${Math.round(x.closest_lightning_sm)} SM` : "None")}${kv("3 h tendency", Number.isFinite(x.tendency_3h_mb) ? `${fmt.signed(x.tendency_3h_mb, 1)} hPa` : "--")}
+    </div>
+    <p class="small faint" style="margin:10px 0 0">${SM.window === 60 ? "Averages of the last 60 minutes" : "Averages of the last 10 minutes"} (${x.count} readings, ending ${fmt.time(x.to_ts)})${age}.
+      Wind is the vector mean; gusts show when the peak beats the mean by 10 kt. Rain intensity uses the last 10 minutes.
+      No visibility or cloud groups: a Tempest has no sensors for them.${d.note ? ` ${esc(d.note)}.` : ""}</p>`;
+}
+
 async function boot() {
   const [b, sd] = await Promise.all([api("/api/bootstrap"), api("/api/sounding")]);
   Object.assign(S, { current: b.current, station: b.station, airports: b.airports, sounding: sd, model: b.forecast?.model_now });
@@ -179,6 +208,17 @@ async function boot() {
   renderStation(); renderAirports(); renderUpperAir();
   renderRose().catch(console.error);
   renderTrends().catch(console.error);
+  renderStationMetar().catch(console.error);
+  $$("[data-smw]").forEach((btn) => btn.addEventListener("click", () => {
+    SM.window = +btn.dataset.smw;
+    try { localStorage.setItem("wd-smw", String(SM.window)); } catch { /* ignore */ }
+    renderStationMetar();
+  }));
+  $("#sm-station").addEventListener("change", (e) => {
+    SM.station = e.target.value;
+    try { localStorage.setItem("wd-sms", SM.station); } catch { /* ignore */ }
+    renderStationMetar();
+  });
   $("#footer").textContent = "Station data: Tempest · METAR/TAF: aviationweather.gov · Sounding & model: Open-Meteo. For situational awareness only; use official sources for flight planning.";
   $$("[data-rose]").forEach((btn) => btn.addEventListener("click", () => {
     S.roseHours = +btn.dataset.rose;
@@ -192,7 +232,8 @@ async function boot() {
   }));
   window.addEventListener("themechange", () => renderRose().catch(() => {}));
   connectStream({
-    current: (c) => { S.current = c; renderStation(); },
+    current: (c) => { S.current = c; renderStation(); if (SM.station === "home") renderStationMetar().catch(() => {}); },
+    compare: () => { if (SM.station !== "home") renderStationMetar().catch(() => {}); },
     airports: (a) => { S.airports = a; renderAirports(); },
     alerts: renderAlerts,
     places: async () => { try { S.sounding = await api("/api/sounding"); const f = await api("/api/forecast"); S.model = f.model_now; renderUpperAir(); } catch { /* ignore */ } },
