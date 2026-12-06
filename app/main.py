@@ -20,7 +20,7 @@ from .service import Service
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 # httpx logs every request URL at INFO, and Tempest REST URLs carry the token.
-for _name in ("httpx", "httpcore", "websockets"):
+for _name in ("httpx", "httpcore", "httpx2", "websockets"):
     logging.getLogger(_name).setLevel(logging.WARNING)
 STATIC = Path(__file__).resolve().parent.parent / "static"
 
@@ -208,6 +208,24 @@ async def bootstrap(station: str = STATION_Q):
         out.update({"view": pick.key, "station": v["station"], "current": v["current"], "rapid": None,
                     "forecast": v["forecast"], "peer": {k: v[k] for k in ("history_since", "history_rows", "feed")}})
     return out
+
+
+@app.get("/api/insight")
+async def insight(station: str = STATION_Q):
+    """The AI weather insight for a station (cached; refreshed in the background when due)."""
+    from .insights import public
+    pick = _Pick(station)
+    svc.insights.kick(pick.key)
+    return {"station": pick.key, **public(svc.insights.state(pick.key))}
+
+
+@app.get("/api/ai-models")
+async def ai_models(refresh: bool = False):
+    """Claude and Gemini models the saved keys can use (live from each provider, cached a day).
+    refresh=true re-checks now (at most once a minute)."""
+    if refresh and settings.ai_show:  # hidden means no calls to the AI providers at all
+        return await svc.insights.check_models(force=True)
+    return svc.insights.model_lists()
 
 
 @app.get("/api/wind-trace")

@@ -102,6 +102,8 @@ class Service:
         self._peers_lock = asyncio.Lock()
         self._peer_retry_at = 0.0
         self.tasks: list[asyncio.Task] = []
+        from .insights import Insights
+        self.insights = Insights(self)
 
     # ---- pub/sub for Server-Sent Events -------------------------------------
 
@@ -139,6 +141,7 @@ class Service:
         self.tasks.append(asyncio.create_task(self._loop(self.poll_aviation, "metar_poll_seconds", "aviation")))
         self.tasks.append(asyncio.create_task(self._loop(self.poll_nws, "nws_alerts_poll_seconds", "nws")))
         self.tasks.append(asyncio.create_task(self._loop(self.tick, 30, "tick")))
+        self.tasks.append(asyncio.create_task(self._loop(self.insights.tick, 60, "insight")))
 
     async def _tempest_boot(self) -> None:
         """Find the station (retrying until the API is reachable), then start feeds."""
@@ -234,6 +237,10 @@ class Service:
             self.tasks = [t for t in self.tasks if not t.done()]
             self.tasks.append(asyncio.create_task(self._safe(self.peers_changed(refresh_models=True), "peers")))
         self._cache.pop("current", None)
+        if any((k.startswith("ai_") and k != "ai_refresh_minutes") or k.endswith("_api_key")
+               or k.startswith("units_") for k in changed):
+            self.insights.invalidate()  # picked up by the next minute's check
+            self.publish("insight", {"station": "*"})
         if any(k.startswith("units_") for k in changed) or "map_base" in changed:
             self.publish("display", {"units": self.s.units(), "map_base": self.s.map_base})
         self.publish("alerts", self.alerts())
