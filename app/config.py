@@ -113,6 +113,8 @@ class Settings:
     # same data straight from the hub on your LAN (needs host networking).
     use_websocket: bool = field(default_factory=lambda: _bool("TEMPEST_USE_WEBSOCKET", True))
     use_udp: bool = field(default_factory=lambda: _bool("TEMPEST_USE_UDP", True))
+    # Read by launcher.py at container start (it also reads the Settings page value).
+    update_on_start: bool = field(default_factory=lambda: _bool("AUTO_UPDATE", True))
     udp_port: int = field(default_factory=lambda: _int("TEMPEST_UDP_PORT", 50222))
 
     # REST budget. Tempest allows ~100 REST requests per minute per user; we cap

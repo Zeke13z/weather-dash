@@ -4,6 +4,7 @@
   <Repository>ghcr.io/zeke13z/weather-dash:latest</Repository>
   <Registry>https://github.com/Zeke13z/weather-dash/pkgs/container/weather-dash</Registry>
   <Network>host</Network>
+  <ExtraParams>--restart unless-stopped</ExtraParams>
   <Privileged>false</Privileged>
   <Support>https://github.com/Zeke13z/weather-dash</Support>
   <Project>https://github.com/Zeke13z/weather-dash</Project>
