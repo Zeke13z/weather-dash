@@ -218,6 +218,8 @@ async function boot() {
   try { b = await api(withStation("/api/bootstrap")); }
   catch (e) { if (VIEW !== "home" && e.status === 404) { location.replace("/aviation"); return; } throw e; }
   const sd = await api("/api/sounding");
+  // The sounding panel is about your home, so its model numbers come from home's forecast too.
+  if (VIEW !== "home" && b.view !== "home") { try { b.forecast = await api("/api/forecast"); } catch { b.forecast = null; } }
   setUnits(b.units);
   initStationNav(b.stations || []);
   Object.assign(S, { current: b.current, station: b.station, airports: b.airports, sounding: sd, model: b.forecast?.model_now });

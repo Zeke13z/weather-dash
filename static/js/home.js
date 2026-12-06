@@ -119,25 +119,30 @@ function updateWindLive(r) {
 }
 
 // ---------- wind trace (time hodograph) ----------
-const WT = { minutes: 3, samples: [], source: "" };
+const WT = { minutes: 3, samples: [], source: "", latest: null, seq: 0, gotAt: 0 };
 try { const m = +localStorage.getItem("wd-wtm"); if (m >= 1 && m <= 5) WT.minutes = m; } catch { /* private mode */ }
 
 async function loadWindTrace() {
-  try {
-    const d = await api(q(`/api/wind-trace?minutes=${WT.minutes}`));
-    WT.samples = d.samples || []; WT.source = d.source;
-  } catch { WT.samples = []; }
+  const seq = ++WT.seq;
+  let d = null;
+  try { d = await api(q(`/api/wind-trace?minutes=${WT.minutes}`)); } catch { /* offline */ }
+  if (seq !== WT.seq) return; // a newer request (other length) is on its way
+  WT.samples = d?.samples || []; WT.source = d?.source || ""; WT.latest = d?.latest_ts ?? null;
+  WT.gotAt = Date.now();
   renderWindTrace();
 }
 
 function addWindSample(r) {
-  if (PEER || WT.source !== "3-second" && WT.samples.length) return;
-  WT.source = "3-second";
+  if (PEER) return;
+  if (WT.source !== "3-second") { loadWindTrace(); return; } // live 3-second wind is back: switch over
+  WT.gotAt = Date.now();
   WT.samples.push({ ts: r.ts, kt: r.wind_kt, dir: r.wind_dir });
   const cut = r.ts - WT.minutes * 60;
-  WT.samples = WT.samples.filter((s) => s.ts >= cut);
+  WT.samples = WT.samples.filter((s) => s.ts > cut);
   renderWindTrace();
 }
+// If the 3-second feed goes quiet, fall back to 1-minute readings instead of freezing.
+setInterval(() => { if (!PEER && WT.source === "3-second" && Date.now() - WT.gotAt > 20000) loadWindTrace(); }, 10000);
 
 function renderWindTrace() {
   $$("[data-wtm]").forEach((b) => b.setAttribute("aria-pressed", String(+b.dataset.wtm === WT.minutes)));
@@ -183,12 +188,12 @@ function renderWindTrace() {
     const spd = vec.map((p) => p.sp);
     const kvRow = (l, v) => `<div><span>${l}</span><b>${v}</b></div>`;
     stats = kvRow("Average (vector)", `${cardinal(meanFrom)} ${fmt.dir(meanFrom)} · ${fmt.n(meanSp, unit.wind === "m/s" ? 1 : 0)} ${unit.wind}`) +
-      kvRow("Speed range", `${fmt.n(Math.min(...spd), 0)}–${fmt.n(Math.max(...spd), 0)} ${unit.wind}`) +
+      kvRow("Speed range", `${fmt.n(Math.min(...spd), unit.wind === "m/s" ? 1 : 0)}–${fmt.n(Math.max(...spd), unit.wind === "m/s" ? 1 : 0)} ${unit.wind}`) +
       kvRow("Direction range", offs.length ? `${fmt.dir(meanFrom + lo)} – ${fmt.dir(meanFrom + hi)} (${Math.round(hi - lo)}°)` : "Calm") +
       kvRow("Steadiness", `${Math.round(steadiness * 100)}%`) +
       kvRow("Samples", `${n} · ${WT.source === "3-second" ? "every 3 s" : "every minute"}`);
   }
-  $("#wt-plot").innerHTML = `<svg viewBox="0 0 ${S} ${S}" role="img" aria-label="Wind trace hodograph">${svg}${n ? "" : `<text x="${c}" y="${c + 30}" text-anchor="middle" font-size="12" fill="var(--text-tertiary)">Waiting for wind readings…</text>`}</svg>`;
+  $("#wt-plot").innerHTML = `<svg viewBox="0 0 ${S} ${S}" role="img" aria-label="Wind trace hodograph">${svg}${n ? "" : `<text x="${c}" y="${c + 30}" text-anchor="middle" font-size="12" fill="var(--text-tertiary)">${WT.latest ? `No wind readings in the last ${WT.minutes} min (latest ${fmt.ago(WT.latest)})` : "Waiting for wind readings…"}</text>`}</svg>`;
   $("#wt-stats").innerHTML = stats;
   $("#wt-sub").textContent = `Last ${WT.minutes} min · rings in ${unit.wind}` +
     (WT.source === "1-minute" ? (PEER ? " · added stations send 1-minute readings, so the trace is coarser" : " · 1-minute readings (3-second wind not arriving)") : "");

@@ -945,17 +945,21 @@ class Service:
         minutes = max(1, min(5, int(minutes)))
         now = time.time()
         if peer is None:
-            recent = [r for r in self.rapid_hist if r["ts"] >= now - minutes * 60]
-            if recent:
-                return {"minutes": minutes, "source": "3-second", "samples": recent}
+            # Use the 3-second buffer only while it's live; window it on the newest sample's
+            # own clock so a hub/server clock difference can't empty it.
+            if self.rapid_hist and now - self.rapid_hist[-1]["ts"] < 60:
+                end = self.rapid_hist[-1]["ts"]
+                recent = [r for r in self.rapid_hist if r["ts"] > end - minutes * 60]
+                return {"minutes": minutes, "source": "3-second", "samples": recent, "latest_ts": end}
             db = self.db
         else:
             db = self.peer_db(peer)
-        latest = db.latest_ts() or 0
+        latest = db.latest_ts()
+        # 1-minute readings in the window ending now (plus a minute of slack for the next one to arrive).
         rows = db.conn.execute(
             "SELECT ts, wind_avg, wind_dir FROM obs WHERE ts > ? ORDER BY ts",
-            (latest - minutes * 60,)).fetchall() if latest else []
-        return {"minutes": minutes, "source": "1-minute",
+            (int(now) - minutes * 60 - 60,)).fetchall()
+        return {"minutes": minutes, "source": "1-minute", "latest_ts": latest,
                 "samples": [{"ts": r["ts"], "kt": wx.ms_to_kt(r["wind_avg"]), "dir": r["wind_dir"]}
                             for r in rows if r["wind_avg"] is not None]}
 

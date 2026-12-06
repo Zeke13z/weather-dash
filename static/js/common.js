@@ -62,7 +62,7 @@ export const fmt = {
   dist(v, d = 0) { return isNum(v) ? cv.dist(v).toFixed(d) : "--"; },
   signed(v, d = 2) { return isNum(v) ? (v > 0 ? "+" : v < 0 ? "−" : "±") + Math.abs(v).toFixed(d) : "--"; },
   pct(v) { return isNum(v) ? `${Math.round(v)}%` : "--"; },
-  dir(v) { return isNum(v) ? String(Math.round(v) % 360 || 360).padStart(3, "0") + "°" : "--"; },
+  dir(v) { return isNum(v) ? String(((Math.round(v) % 360) + 360) % 360 || 360).padStart(3, "0") + "°" : "--"; },
   time(ts, opts = { hour: "numeric", minute: "2-digit" }) {
     const d = typeof ts === "number" ? new Date(ts * 1000) : new Date(ts);
     return isNaN(d) ? "--" : d.toLocaleTimeString([], opts);
@@ -195,7 +195,7 @@ export function initStationNav(stations) {
   // Carry the choice between pages.
   for (const a of nav?.querySelectorAll("a") || []) {
     const href = a.getAttribute("href");
-    if (["/", "/aviation", "/compare"].includes(href)) a.href = withStation(href);
+    if (["/", "/aviation", "/compare", "/settings"].includes(href)) a.href = withStation(href);
   }
   if (!nav || list.length < 2) return;
   let sel = document.querySelector("#nav-station");
