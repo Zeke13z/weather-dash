@@ -3,6 +3,7 @@
 A locally hosted dashboard for a Tempest weather station. It shows a live 3D sky driven by the station's real readings, a forecast that's easy to read at a glance, long-term history and records, and a second page with aviation detail.
 
 - **Home page** (`/`): current conditions over a 3D scene, a plain-English summary, 3/7/10-day outlook, next 24 hours, other cities (Coppell, TX by default), radar + lightning map, history charts (24 h to 1 yr), and station records.
+- **Compare page** (`/compare`): your station next to other public Tempest stations you add (by number or tempestwx.com link), with a "nicest weather right now" score and a side-by-side table.
 - **Aviation page** (`/aviation`): altimeter, pressure and density altitude, dew point spread, estimated cloud base, 1/3/6/12/24 h pressure tendency, wind rose, model Skew-T and winds/temps aloft, plus METAR, TAF, flight category and runway crosswinds for KF46, KDAL and KDFW.
 - **Units**: °F, knots, inHg, feet, statute miles.
 - **Alerts**: lightning within 10 SM, freezing (now or forecast), high wind, and active NWS alerts for your location.
@@ -13,7 +14,7 @@ A locally hosted dashboard for a Tempest weather station. It shows a live 3D sky
 
 | Source | What it gives us | Limits / cost |
 |---|---|---|
-| Tempest WebSocket | 1-minute observations, 3-second wind, lightning strikes and rain-start events, pushed as they happen | 10 connections per user. We use 1. |
+| Tempest WebSocket | 1-minute observations, 3-second wind, lightning strikes and rain-start events, pushed as they happen. Also live readings from the other stations on the Compare page. | 10 connections per user. We use 1, or 2 with Compare stations. |
 | Tempest hub UDP (port 50222) | The same data straight from the hub on your LAN, with no internet needed | None. Needs host networking. |
 | Tempest REST | Station discovery, history backfill, `better_forecast` (10-day forecast tuned to your station), and a fallback for observations | About 100 requests/min per user. The app caps itself at 90/min. |
 | Open-Meteo | Other cities, airport model data, cloud layers, CAPE/LI, and a model sounding for the Skew-T | Free, no key |
@@ -89,6 +90,7 @@ Everyday settings can be changed on the ⚙ **Settings page** in the browser. Th
 | `TEMPEST_TOKEN` | (none) | Required for real data |
 | `TEMPEST_STATION_ID` | first station | If your token sees more than one |
 | `CITIES` | `Coppell, TX:32.9546:-97.0150` | `Name:lat:lon;Name:lat:lon` |
+| `TEMPEST_STATIONS` | (none) | Other public Tempest stations to compare, e.g. `230220,12345` (or add them on the Settings page) |
 | `AIRPORTS` | `KF46,KDAL,KDFW` | Known runways are built in for these three |
 | `BACKFILL_DAYS` | `365` | History downloaded on first start, 1 call per day |
 | `ALERT_LIGHTNING_SM` / `ALERT_GUST_KT` / `ALERT_FREEZE_F` | 10 / 30 / 32 | Alert thresholds |

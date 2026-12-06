@@ -42,6 +42,12 @@ function input(f) {
       ${v.map((c, i) => `<div class="city-row"><b>${esc(c.name)}</b><span class="faint">${c.lat.toFixed(3)}, ${c.lon.toFixed(3)}</span><button type="button" class="btn small" data-rm="${i}">Remove</button></div>`).join("") || `<div class="faint small">No places yet.</div>`}
       <div class="city-search"><input class="in" placeholder="Search a city to add…" data-q><div class="results" data-results></div></div></div>`;
   }
+  if (f.type === "stations") {
+    return `<div id="${id}" class="cities-edit">
+      ${v.map((p, i) => `<div class="city-row"><b>${esc(p.name || `Station ${p.id}`)}</b><span class="faint">#${esc(p.id)}</span><a class="small" href="https://tempestwx.com/station/${encodeURIComponent(p.id)}/" target="_blank" rel="noopener">view</a><button type="button" class="btn small" data-rm="${i}">Remove</button></div>`).join("") || `<div class="faint small">No stations yet.</div>`}
+      <div class="city-search station-add"><input class="in" placeholder="Station number or tempestwx.com/station/… link" data-sq><button type="button" class="btn small" data-sadd>Add</button></div>
+      <div class="faint small" data-smsg></div></div>`;
+  }
   return "";
 }
 
@@ -97,6 +103,35 @@ function wire() {
       add.addEventListener("input", () => add.classList.remove("bad"));
       add.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === ",") { e.preventDefault(); commit(true); } });
       add.addEventListener("blur", () => commit(false));
+    } else if (f.type === "stations") {
+      const q = el.querySelector("[data-sq]"), msg = el.querySelector("[data-smsg]"), addBtn = el.querySelector("[data-sadd]");
+      el.addEventListener("click", (e) => {
+        if (e.target.dataset.rm !== undefined) { const v = [...current(f)]; v.splice(+e.target.dataset.rm, 1); setDraft(f, v); render(); }
+      });
+      const add = async () => {
+        const text = q.value.trim();
+        if (!text) return;
+        if (current(f).length >= 8) { msg.textContent = "8 stations max"; return; }
+        addBtn.disabled = true;
+        msg.textContent = "Looking it up…";
+        try {
+          const r = await fetch(`/api/tempest-station?q=${encodeURIComponent(text)}`, { cache: "no-store" });
+          const body = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(body.detail || `HTTP ${r.status}`);
+          if (current(f).some((x) => x.id === body.id)) { msg.textContent = `${body.name} is already in the list`; return; }
+          setDraft(f, [...current(f), body]);
+          render();
+          $(`#f-${f.key} [data-smsg]`).textContent = `Added ${body.name}. Save to keep it.`;
+        } catch (e) {
+          msg.textContent = e.message;
+          q.classList.add("bad");
+        } finally {
+          addBtn.disabled = false;
+        }
+      };
+      addBtn.addEventListener("click", add);
+      q.addEventListener("input", () => { q.classList.remove("bad"); msg.textContent = ""; });
+      q.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); add(); } });
     } else if (f.type === "cities") {
       el.addEventListener("click", (e) => {
         if (e.target.dataset.rm !== undefined) { const v = [...current(f)]; v.splice(+e.target.dataset.rm, 1); setDraft(f, v); render(); }

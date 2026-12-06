@@ -16,6 +16,7 @@ This is the master lookup file for anyone, human or AI, who works on this projec
 | Know where the weather data comes from | [3. Data sources](#3-data-sources) |
 | Understand the weather math | [4. Weather math](#4-weather-math) |
 | Change how the pages look | [5. Pages and design](#5-pages-and-design) |
+| Compare with other people's Tempest stations | [5.3 Compare page](#53-compare-page) |
 | Change a setting (cities, airports, alerts) | [6. Settings](#6-settings): use the ⚙ Settings page |
 | Run or deploy it | [7. Running and deploying](#7-running-and-deploying) |
 | Test a change | [8. Testing](#8-testing) |
@@ -92,6 +93,7 @@ Open-Meteo, AWC, NWS ─┘        │
 | `external.py` | Talks to Open-Meteo, aviationweather.gov and the NWS, and decodes METARs. | Adding a new outside data source |
 | `wx.py` | All weather formulas and unit conversions. It has no network or database code. | Fixing or adding a formula |
 | `db.py` | The SQLite history: saving observations and lightning strikes, and queries for charts, daily totals and records. | Changing what's stored or queried |
+| `peers.py` | Other people's Tempest stations for the Compare page: reading a station number or link, turning their live readings into compare rows, and the comfort score. No network code. | Changing the Compare page numbers or the score |
 | `mock.py` | Demo mode: a fake station, forecast and METARs, used when there's no token. | Improving the demo |
 | `main.py` | The web server: page routes, the JSON API, and the live stream. | Adding an API endpoint |
 
@@ -102,6 +104,7 @@ Important functions in `service.py`:
 - `forecast()` merges the Tempest forecast with Open-Meteo. `plain_summary()` writes the simple sentences for the home page.
 - `alerts()` handles lightning, freeze, wind and NWS alerts.
 - `backfill()` downloads past days, remembers which days are done, and resumes after a restart.
+- `peers_changed()` fills in names and locations for added stations, then restarts their live feed. `handle_peer_message()` stores their readings. `compare()` builds the Compare page.
 
 API endpoints (all in `main.py`; all return JSON):
 
@@ -118,18 +121,21 @@ API endpoints (all in `main.py`; all return JSON):
 | `/api/airports`, `/api/places`, `/api/sounding`, `/api/alerts`, `/api/status` | What the names say |
 | `/api/settings` | `GET`: every editable setting with its value and default. `PUT`: save changes (sending `null` resets one to its default). |
 | `/api/geocode?q=` | City search for the Settings page (Open-Meteo geocoding) |
-| `/api/stream` | The live push stream. Event names: `current`, `wind`, `strike`, `precip_start`, `forecast`, `alerts`, `places`, `airports` |
+| `/api/tempest-station?q=` | Looks up a public Tempest station by number or tempestwx.com link (1 REST call) |
+| `/api/compare` | Your station and each added station, with comfort scores |
+| `/api/stream` | The live push stream. Event names: `current`, `wind`, `strike`, `precip_start`, `forecast`, `alerts`, `places`, `airports`, `compare` |
 | `/healthz` | Docker health check |
 
 ### 2.3 Frontend files (`static/`)
 
 | File | What it does |
 |---|---|
-| `index.html`, `aviation.html`, `settings.html` | The three pages: layout only |
+| `index.html`, `aviation.html`, `compare.html`, `settings.html` | The four pages: layout only |
 | `css/app.css` | All styling. Colors are CSS variables at the top, light first, then `[data-theme="dark"]` |
 | `js/common.js` | Shared helpers: fetching, number formatting, the live stream, theme switching, sun and moon position, the alert banner |
 | `js/home.js` | Fills in the home page |
 | `js/aviation.js` | Fills in the aviation page (also does the winds-aloft interpolation) |
+| `js/compare.js` | Fills in the Compare page (cards, score, side-by-side table) |
 | `js/settings.js` | Builds the Settings page from `/api/settings`, so new settings appear without HTML changes |
 | `js/scene.js` | The 3D sky (three.js). See [5.2](#52-the-3d-sky) |
 | `js/charts.js` | Hand-made SVG charts: line/area/bar time charts with hover, the wind rose, and the Skew-T |
@@ -149,13 +155,15 @@ API endpoints (all in `main.py`; all return JSON):
 
 | Source | Used for | Limits |
 |---|---|---|
-| **Tempest WebSocket** (`wss://ws.weatherflow.com/swd/data`) | Live data: a full observation every minute, wind every 3 seconds, lightning instantly | 10 connections per user. We use 1. |
+| **Tempest WebSocket** (`wss://ws.weatherflow.com/swd/data`) | Live data: a full observation every minute, wind every 3 seconds, lightning instantly. A second connection listens to the other stations added for the Compare page. | 10 connections per user. We use 1, or 2 with Compare stations. |
 | **Tempest hub UDP** (port 50222, on the home network) | The same live data without the internet | Needs Docker "host" networking. Only packets from our own station's serial number are accepted. |
 | **Tempest REST** (`https://swd.weatherflow.com/swd/rest`) | Finding the station, downloading history, the 10-day forecast (`better_forecast`), and a backup when live data stops | **About 100 calls per minute per user.** The app caps itself at 90 using one shared limiter. |
 | **Open-Meteo** | Other cities, airport model weather, cloud layers, CAPE, and the upper-air sounding | Free, no key |
 | **aviationweather.gov** | METARs and TAFs | Free, no key. Returns HTTP 204 when there's no data. |
 | **api.weather.gov** (NWS) | Official watches and warnings | Free, needs a User-Agent header |
 | **RainViewer** | Radar map tiles (loaded by the browser) | Free tier: color scheme 2, zoom 7 or less |
+
+**Other people's stations (tested 2026-12-06):** a personal token can read any public station's details (`/stations/{id}`: name, location, device) and can `listen_start` on its device over the WebSocket for live readings. It **can't** get their REST observations (404) or their Tempest forecast (401). So the Compare page uses live WebSocket readings, plus Open-Meteo at the station's location for today's high, low and rain chance. There's no history for other stations.
 
 How often things refresh:
 - Live station data is **pushed**, so it isn't polled. REST observations are polled only if nothing has arrived for 2.5 minutes.
@@ -211,6 +219,12 @@ The tests in `tests/test_core.py` check these against known values. If you chang
 | Fog | Spread of 2 °F or less with humidity of 96% or more |
 
 The camera faces south. Add `?at=17:15` to the page address to preview the sky at another time of day.
+
+### 5.3 Compare page
+
+`/compare` puts your station next to the public Tempest stations added on the Settings page ("Other Tempest stations", up to 8; paste a number like `230220` or a `tempestwx.com/station/230220/` link). It shows a card per station with temperature, conditions and a **comfort score**, a "Nicest weather right now" banner, and a side-by-side table where the best value in each row is highlighted.
+
+The score (in `peers.py`, `comfort_score`) starts at 100 and takes off points for: feels-like below 65° or above 78° (2 per degree, up to 50), dew point above 60° (up to 25), wind over 10 kt or gusts over 20 kt (up to 30), rain in the last hour (25) or earlier today (5), lightning within 10 SM in the last hour (30) or any in the last hour (10), and UV of 8 or more (5). Readings older than 20 minutes aren't scored. The page explains this in plain words at the bottom, so keep both in sync.
 
 ---
 
@@ -313,6 +327,7 @@ Open ⚙ Settings, go to "Alerts", change the number, and save.
 - **Lightning has no direction.** The Tempest sensor reports distance only, so the map draws rings, not dots.
 - **The GHCR image is private by default.** Make the package public or run `docker login ghcr.io` on Unraid before using the template.
 - **No login on the website.** It's meant for the home network only. The Settings page can be password-protected with `SETTINGS_PASSWORD`, but the rest is open. Don't expose it to the internet without a login in front of it (for example, Tailscale or a reverse proxy with authentication).
+- **Compare stations have no history.** Only live readings are kept (in memory). Their forecast is Open-Meteo's, not Tempest's, because Tempest only shares forecasts with a station's owner. Pressure is shown as altimeter setting so stations at different heights compare fairly.
 - **Time zones.** Pages use the browser's time zone, which is fine at home. Viewing from another time zone shifts the labels.
 
 ---
@@ -333,6 +348,7 @@ Ideas that fit this project. Agents: add new ones here, and suggest them to Zeke
 | Sensor health | Battery voltage trend, "station offline" alert, and temperature/pressure checks against KDAL/KDFW to spot sensor drift. | Small |
 | Home Assistant / MQTT | Publish station data so smart-home automations can use it. | Small |
 | Real lightning map | A lightning network feed with actual strike locations (most need an API key or license). | Medium |
+| Compare history | Save the other stations' readings too, so the Compare page can say "warmer than you 8 of the last 10 days" and chart them together. | Medium |
 | Yearly climate report and CSV export | A one-page year summary, plus a download of the history. | Small |
 
 ---
@@ -340,6 +356,12 @@ Ideas that fit this project. Agents: add new ones here, and suggest them to Zeke
 ## 12. Change log
 
 Newest first. **Add an entry for every push to `main`** (see the rules below).
+
+### 2026-12-06 · Compare weather with other Tempest stations
+- New ⚙ setting "Other Tempest stations": add public stations by number or tempestwx.com link. The lookup fills in the name and location.
+- New **Compare** page (`/compare`, in the top nav): cards, a comfort score, a "nicest weather right now" pick, and a side-by-side table. See [5.3](#53-compare-page).
+- Live readings come from a second Tempest WebSocket that listens to the other stations' devices. Our own WebSocket now ignores messages from any device but ours.
+- `TEMPEST_STATIONS` env var (comma-separated numbers) sets the starting list.
 
 ### 2026-12-06 · First real deploy on Unraid
 - Added `update.sh`: pull, rebuild and restart with plain `docker` (Unraid has no Compose). Deploy docs now use it.
