@@ -60,6 +60,8 @@ Open `http://<unraid-ip>:8080` (or the `PORT` you set in `.env` if 8080 is taken
 cd /mnt/user/appdata/weather-dash-src && ./update.sh
 ```
 
+After that, the container **updates itself**: every start or restart pulls the newest version from GitHub. From a phone, open ⚙ Settings → **Check for updates** → **Install update and restart**, or restart the container on the Unraid Docker page. `./update.sh` is only needed when the `Dockerfile` or `launcher.py` change. Turn self-updates off with `AUTO_UPDATE=false` or the setting on the Settings page.
+
 `update.sh` uses plain `docker`, because stock Unraid doesn't include Compose. History goes to `/mnt/user/appdata/weather-dash` (set `DATA_DIR` in `.env` to change it). If you have the *Docker Compose Manager* plugin, `docker compose up -d --build` works too.
 
 ### 2b. Unraid template (pulls a prebuilt image)
@@ -95,6 +97,7 @@ Everyday settings can be changed on the ⚙ **Settings page** in the browser. Th
 | `BACKFILL_DAYS` | `365` | History downloaded on first start, 1 call per day |
 | `ALERT_LIGHTNING_SM` / `ALERT_GUST_KT` / `ALERT_FREEZE_F` | 10 / 30 / 32 | Alert thresholds |
 | `TEMPEST_USE_UDP` | `true` | Needs `network_mode: host` |
+| `AUTO_UPDATE` | `true` | Download the newest version from GitHub when the container starts |
 
 ## History
 

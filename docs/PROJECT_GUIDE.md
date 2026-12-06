@@ -94,7 +94,9 @@ Open-Meteo, AWC, NWS ─┘        │
 | `wx.py` | All weather formulas and unit conversions. It has no network or database code. | Fixing or adding a formula |
 | `db.py` | The SQLite history: saving observations and lightning strikes, and queries for charts, daily totals and records. | Changing what's stored or queried |
 | `peers.py` | Other people's Tempest stations for the Compare page: reading a station number or link, turning their live readings into compare rows, and the comfort score. No network code. | Changing the Compare page numbers or the score |
+| `updates.py` | Software updates, app side: which version is running, "Check for updates" against GitHub, marking a new version good after a minute, and restarting on request. | Changing the update button or checks |
 | `mock.py` | Demo mode: a fake station, forecast and METARs, used when there's no token. | Improving the demo |
+| `../launcher.py` | **Not in `app/`.** The container's start command: downloads the newest code from GitHub and rolls back a version that crashes. Baked into the image, standard library only. | Changing how updates are fetched (needs `./update.sh` to take effect) |
 | `main.py` | The web server: page routes, the JSON API, and the live stream. | Adding an API endpoint |
 
 Important functions in `service.py`:
@@ -122,6 +124,9 @@ API endpoints (all in `main.py`; all return JSON):
 | `/api/settings` | `GET`: every editable setting with its value and default. `PUT`: save changes (sending `null` resets one to its default). |
 | `/api/geocode?q=` | City search for the Settings page (Open-Meteo geocoding) |
 | `/api/tempest-station?q=` | Looks up a public Tempest station by number or tempestwx.com link (1 REST call) |
+| `/api/update` | The running version (commit, message, date) |
+| `/api/update/check` | `POST`: newest commit on GitHub and the list of changes since the running one |
+| `/api/update/apply` | `POST`: restart so the launcher installs the newest version (needs the settings password if one is set) |
 | `/api/compare` | Your station and each added station, with comfort scores |
 | `/api/stream` | The live push stream. Event names: `current`, `wind`, `strike`, `precip_start`, `forecast`, `alerts`, `places`, `airports`, `compare` |
 | `/healthz` | Docker health check |
@@ -265,7 +270,15 @@ The full list with comments is in `.env.example`. The real token is also stored 
 3. `./update.sh` builds the image and starts the `weather-dash` container with host networking, the `.env` settings, and `/mnt/user/appdata/weather-dash` as `/data` (change it with `DATA_DIR=` in `.env`).
 4. Open `http://<server-ip>:<PORT>`. Zeke's is `http://192.168.50.125:8765`.
 
-**To update:** `cd /mnt/user/appdata/weather-dash-src && ./update.sh` (it runs `git pull` first).
+**To update (the easy way, works from a phone):** the container updates itself. Every time it **starts or restarts**, `launcher.py` asks GitHub for the newest commit on `main`, downloads it to `/data/code/<commit>/` and runs it. So after a change is merged, either:
+- press **⚙ Settings → Software version → Check for updates → Install update and restart** (the page reloads in about a minute), or
+- restart the `weather-dash` container from the Unraid Docker page.
+
+It does **not** check on a timer; Zeke asked for updates only when he triggers them. Turn it off with the "Update when the container starts" setting (or `AUTO_UPDATE=false`).
+
+Safety net: a new version is "pending" until it has run for 60 seconds (`app/updates.py` then marks it "good"). If the container restarts before that (a crash loop), the launcher marks that commit "bad", goes back to the last good version, and won't try it again unless someone presses "Install update" for it. State lives in `/data/code/state.json`. The two newest good versions are kept.
+
+**When you still need `./update.sh`:** only when `Dockerfile`, `launcher.py` or the base image change, because those are baked into the image. Changed Python packages (`requirements.txt`) are installed by the launcher at start. `./update.sh` = `git pull` + rebuild + recreate: `cd /mnt/user/appdata/weather-dash-src && ./update.sh`.
 
 **With Docker Compose** (if installed): `docker compose up -d --build` does the same thing using `docker-compose.yml`.
 
@@ -327,6 +340,7 @@ Open ⚙ Settings, go to "Alerts", change the number, and save.
 - **Lightning has no direction.** The Tempest sensor reports distance only, so the map draws rings, not dots.
 - **The GHCR image is private by default.** Make the package public or run `docker login ghcr.io` on Unraid before using the template.
 - **No login on the website.** It's meant for the home network only. The Settings page can be password-protected with `SETTINGS_PASSWORD`, but the rest is open. Don't expose it to the internet without a login in front of it (for example, Tailscale or a reverse proxy with authentication).
+- **Self-update trusts GitHub `main`.** Whatever is merged to `main` runs on the server at the next restart. Only merge reviewed code. The update button is protected by `SETTINGS_PASSWORD` when one is set; checking is open. A manual restart within 60 s of installing a new version counts as a crash and blocks that version (press "Install update" to retry it).
 - **Compare stations have no history.** Only live readings are kept (in memory). Their forecast is Open-Meteo's, not Tempest's, because Tempest only shares forecasts with a station's owner. Pressure is shown as altimeter setting so stations at different heights compare fairly.
 - **Time zones.** Pages use the browser's time zone, which is fine at home. Viewing from another time zone shifts the labels.
 
@@ -356,6 +370,11 @@ Ideas that fit this project. Agents: add new ones here, and suggest them to Zeke
 ## 12. Change log
 
 Newest first. **Add an entry for every push to `main`** (see the rules below).
+
+### 2026-12-06 · Self-updating container
+- The container now starts through `launcher.py`, which downloads the newest `main` from GitHub on every start or restart and rolls back a version that crashes before it has run for a minute.
+- ⚙ Settings has a new **Software version** panel: shows the running version, **Check for updates** lists what's new, **Install update and restart** applies it. Also a "Update when the container starts" setting (`AUTO_UPDATE`).
+- No timer: updates happen only on a restart or the button, as Zeke asked. `./update.sh` is only needed when the `Dockerfile` or `launcher.py` change.
 
 ### 2026-12-06 · Compare weather with other Tempest stations
 - New ⚙ setting "Other Tempest stations": add public stations by number or tempestwx.com link. The lookup fills in the name and location.
