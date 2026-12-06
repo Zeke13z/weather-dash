@@ -49,8 +49,11 @@ CLAUDE_MODELS = [
     ["claude-fable-5-2", "Claude Fable 5.2"],
 ]
 GEMINI_MODELS = [
-    ["gemini-flash-latest", "Gemini Flash (always the newest)"],
+    ["gemini-4-hydrogen", "Gemini 4 Hydrogen (cheapest Gemini 4)"],
+    ["gemini-4-neon", "Gemini 4 Neon"],
+    ["gemini-4-carbon", "Gemini 4 Carbon"],
     ["gemini-4-argon", "Gemini 4 Argon"],
+    ["gemini-flash-latest", "Gemini Flash (always the newest)"],
     ["gemini-3.8-flash", "Gemini 3.8 Flash"],
     ["gemini-3.6-flash", "Gemini 3.6 Flash"],
     ["gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite"],
@@ -85,6 +88,10 @@ NOTE_TOPICS = {
     "wind": "Wind", "feels_like": "Feels like", "humidity": "Humidity", "pressure": "Pressure",
     "rain": "Rain", "lightning": "Lightning", "sun_uv": "Sun and UV", "moon": "Moon",
 }
+# The History charts on the home page, each with the professor's read on its trend.
+HISTORY_TOPICS = {"temp_dew": "Temperature and dew point", "pressure": "Sea-level pressure", "wind": "Wind",
+                  "rain": "Rain"}
+HISTORY_DAYS = 7  # days of daily history (and forecast days) the model sees when history notes are on
 
 
 def _count(n: Any, default: int, words: int) -> str:
@@ -99,7 +106,7 @@ def _count(n: Any, default: int, words: int) -> str:
 
 
 def system_prompt(level: str = "100-200", sentences: Any = 3, outlook: bool = False, notes: bool = False,
-                  today_n: Any = 2, days_n: Any = 3, note_n: Any = 2) -> str:
+                  today_n: Any = 2, days_n: Any = 3, note_n: Any = 2, history: bool = False, history_n: Any = 3) -> str:
     n = _count(sentences, 3, 30)
     return f"""You are the world's greatest weatherman: dual PhDs from Embry-Riddle in Meteorology and \
 Meteorological Physics, decades of forecasting, and now a college professor who loves explaining \
@@ -117,11 +124,12 @@ Rules:
 - Plain text: no markdown, no lists, no greeting, no sign-off.
 - Use only the numbers in the snapshot and write them in the units it gives. Don't invent data.
 - If nothing meaningful is changing, say what is keeping the pattern steady and how long that should last.
-- Times are local to the station.""" + _blocks_prompt(outlook, notes, today_n, days_n, note_n)
+- Times are local to the station.""" + _blocks_prompt(outlook, notes, today_n, days_n, note_n, history, history_n)
 
 
-def _blocks_prompt(outlook: bool, notes: bool, today_n: Any = 2, days_n: Any = 3, note_n: Any = 2) -> str:
-    if not (outlook or notes):
+def _blocks_prompt(outlook: bool, notes: bool, today_n: Any = 2, days_n: Any = 3, note_n: Any = 2,
+                   history: bool = False, history_n: Any = 3) -> str:
+    if not (outlook or notes or history):
         return ""
     keys = ['"insight": the explanation described above']
     if outlook:
@@ -134,6 +142,15 @@ def _blocks_prompt(outlook: bool, notes: bool, today_n: Any = 2, days_n: Any = 3
                     "the current or coming forecast. When a tile has nothing interesting going on (for example UV "
                     "0 at night, no rain, no lightning, calm wind), give a fun, true fact about that topic instead, "
                     "at the same course level. Don't repeat the same idea in two notes")
+    if history:
+        topics = ", ".join(f'"{k}" ({v})' for k, v in HISTORY_TOPICS.items())
+        keys.append(f'"history": an object with one note ({_count(history_n, 3, 30)}) for each of these history '
+                    f"charts: {topics}. Read the trend in the station's own history (the last "
+                    f"{HISTORY_DAYS} full days plus today so far in last_{HISTORY_DAYS}_days, where a partial day isn't a real trend and the last 24 hours in 3-hour blocks): rising, "
+                    "falling, steady or cycling, and by how much. Then explain what that trend means as it carries "
+                    "into the forecast for today, the next 3 days and the coming week (next_days), and whether the "
+                    "forecast agrees with it. For example: a dew point climbing for days means moisture return, "
+                    "pressure falling day after day ahead of a system, a daily wind cycle, or a dry spell ending")
     return ("\n\n" + JSON_MARKER + " (no code fence, no other text) with these keys:\n- "
             + "\n- ".join(keys) + "\nEvery value is plain text following the rules above.")
 
@@ -180,20 +197,23 @@ def parse_answer(raw: str, want_json: bool = False) -> dict:
     if not isinstance(data, dict):
         if raw.startswith("{") or raw.startswith("```") or (want_json and start >= 0):
             m = re.search(r'"insight"\s*:\s*("(?:[^"\\]|\\.)*")', raw)
-            text = _soft(json.loads(m.group(1)), 900) if m else None
+            text = _soft(json.loads(m.group(1)), 2000) if m else None
             if text:
                 return {"text": text}  # salvage the main text from a cut-off answer
             raise InsightError("couldn't read the model's answer")
         return {"text": _clean(raw)}
     out: dict[str, Any] = {}
     for k in ("today", "next_3_days"):
-        v = _soft(data.get(k), 600)
+        v = _soft(data.get(k), 1600)
         if v:
             out[k] = v
     notes = data.get("notes")
     if isinstance(notes, dict):
-        out["notes"] = {k: t for k, t in ((k, _soft(v, 400)) for k, v in notes.items() if k in NOTE_TOPICS) if t}
-    text = _soft(data.get("insight"), 900)
+        out["notes"] = {k: t for k, t in ((k, _soft(v, 900)) for k, v in notes.items() if k in NOTE_TOPICS) if t}
+    hist = data.get("history")
+    if isinstance(hist, dict):
+        out["history"] = {k: t for k, t in ((k, _soft(v, 1400)) for k, v in hist.items() if k in HISTORY_TOPICS) if t}
+    text = _soft(data.get("insight"), 2000)
     if not text:
         if not out:
             raise InsightError("the model sent back an empty answer")
@@ -357,7 +377,7 @@ class Fmt:
 # ---- the facts sent to the model -------------------------------------------
 
 def build_facts(*, name: str, cur: Optional[dict], fc: dict, model_now: Optional[dict], db, tz,
-                units: dict, alerts: list[dict], now: Optional[float] = None) -> Optional[dict]:
+                units: dict, alerts: list[dict], now: Optional[float] = None, history_days: int = 0) -> Optional[dict]:
     """A compact JSON-able snapshot. None when there are no readings yet."""
     if not cur:
         return None
@@ -407,6 +427,26 @@ def build_facts(*, name: str, cur: Optional[dict], fc: dict, model_now: Optional
         })
     if hist:
         facts["last_24h_3h_averages"] = hist
+    if history_days:
+        start = (datetime.fromtimestamp(ts, tz) - timedelta(days=history_days)).strftime("%Y-%m-%d")
+        today_s = datetime.fromtimestamp(ts, tz).strftime("%Y-%m-%d")
+        past = []
+        rows = db.daily(start_date=start)
+        counts = sorted((d.get("n") or 0) for d in rows if d["local_date"] != today_s)
+        full = counts[len(counts) // 2] if counts else 0  # a typical day's number of readings
+        for d in rows:
+            past.append({k: v for k, v in {
+                "date": d["local_date"] + (" (today so far)" if d["local_date"] == today_s
+                                           else " (partial day: readings missing)" if (d.get("n") or 0) < 0.6 * full else ""),
+                "high": f.t(wx.c_to_f(d["tmax"])), "low": f.t(wx.c_to_f(d["tmin"])),
+                "dew_point_low": f.t(wx.c_to_f(d["dmin"])), "dew_point_high": f.t(wx.c_to_f(d["dmax"])),
+                "sea_level_pressure_low": f.p(wx.mb_to_inhg(d["pmin"])),
+                "sea_level_pressure_high": f.p(wx.mb_to_inhg(d["pmax"])),
+                "wind_average": f.wind(wx.ms_to_kt(d["wind_avg"])), "max_gust": f.wind(wx.ms_to_kt(d["gust_max"])),
+                "rain_total": f.rain(wx.mm_to_in(d["rain_mm"])) or 0,
+            }.items() if v is not None})
+        if past:
+            facts[f"last_{history_days}_days"] = past
     # Wind direction 2-4 hours ago, as a vector mean so 350° and 10° average to 0°, not 180°.
     rows = db.conn.execute(
         "SELECT wind_dir d, wind_avg w FROM obs WHERE ts BETWEEN ? AND ? AND wind_avg > 0.5 AND wind_dir IS NOT NULL",
@@ -438,7 +478,7 @@ def build_facts(*, name: str, cur: Optional[dict], fc: dict, model_now: Optional
     if hours:
         facts["next_48h_every_3h"] = hours
     days = []
-    for d in (fc.get("daily") or [])[:4]:
+    for d in (fc.get("daily") or [])[:max(4, history_days)]:
         days.append({k: v for k, v in {
             "date": d.get("date"), "sky": d.get("text"), "high": f.t(d.get("high_f")), "low": f.t(d.get("low_f")),
             "precip_chance_pct": d.get("precip_prob"), "precip": f.rain(d.get("precip_in")),
@@ -573,12 +613,22 @@ async def ask_claude(key: str, model: str, facts: dict, system: str = SYSTEM) ->
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
 
+_NO_THINKING_LEVEL: set[str] = set()
+
+
+def _gemini_low_thinking(model: str) -> bool:
+    """Gemini 3 and later take thinkingLevel; 2.x models use a token budget instead."""
+    return not model.startswith("gemini-2") and model not in _NO_THINKING_LEVEL
+
+
 async def ask_gemini(client: httpx.AsyncClient, key: str, model: str, facts: dict, system: str = SYSTEM) -> str:
     body = {
         "systemInstruction": {"parts": [{"text": system}]},
         "contents": [{"role": "user", "parts": [{"text": _prompt(facts)}]}],
         "generationConfig": {"maxOutputTokens": 12000,
-                             **({"responseMimeType": "application/json"} if JSON_MARKER in system else {})},
+                             **({"responseMimeType": "application/json"} if JSON_MARKER in system else {}),
+                             # Like Claude's low effort: a short, cheap think (thinking is billed as output).
+                             **({"thinkingConfig": {"thinkingLevel": "low"}} if _gemini_low_thinking(model) else {})},
     }
     try:
         # The key goes in a header, never in the URL, so it can't end up in a log line.
@@ -592,6 +642,9 @@ async def ask_gemini(client: httpx.AsyncClient, key: str, model: str, facts: dic
             msg = (r.json().get("error") or {}).get("message", "")
         except ValueError:
             msg = ""
+        if r.status_code == 400 and "thinking" in msg.lower() and "thinkingConfig" in body["generationConfig"]:
+            _NO_THINKING_LEVEL.add(model)  # this model doesn't take a thinking level: ask without one
+            return await ask_gemini(client, key, model, facts, system)
         if "API key" in msg or r.status_code in (401, 403):
             raise InsightError("Gemini rejected the API key")
         raise InsightError(f"Gemini said: {msg[:160] or 'bad request'}")
@@ -706,29 +759,46 @@ def is_offered(model: str, offered: list[str]) -> bool:
 def replacement(model: str, offered: list[str]) -> Optional[str]:
     """The newest offered model of the same family (opus, flash...). None when there is no
     same-family model: then the chosen one is kept, never swapped for a pricier kind."""
-    fam = next((f for f in _FAMILIES if f in model), None)
+    fam = _family(model)
     if not fam:
         return None
     for mid in offered:
-        if fam in mid and not (fam == "flash" and "flash-lite" in mid):
+        if _family(mid) == fam:
             return mid
     return None
 
 
 _CLAUDE_RANK = {"fable": 0, "opus": 1, "sonnet": 2, "haiku": 3}
-_GEMINI_RANK = {"pro": 0, "flash": 1, "flash-lite": 2}  # others (e.g. Gemini 4 Argon) count as top tier
+_GEMINI_RANK = {"pro": 0, "flash": 1, "flash-lite": 2}  # unknown names count as top tier
+# Gemini 4 uses names instead of Pro/Flash. By price (December 2026, per million tokens in/out):
+# Argon and Carbon $4/$20, Neon $3/$15, Hydrogen $1.50/$7.50 (the only one with a free tier).
+# Agents: re-check with the model lists (CLAUDE.md rule 6).
+_GEMINI_NAMED = {"argon": 0, "carbon": 0, "neon": 0.5, "hydrogen": 1}
 MAX_CHAIN = 5  # most models tried for one insight
 _GEMINI_BARE = re.compile(r"^gemini-\d+(\.\d+)?-(pro|flash|flash-lite|[a-z]+)$")
 
 
+# Gemini 4 names stand in for the old kinds: Argon, Carbon and Neon are Pro-class, Hydrogen Flash-class.
+_NAMED_FAMILY = {"argon": "pro", "carbon": "pro", "neon": "pro", "hydrogen": "flash"}
+
+
 def _family(model: str) -> Optional[str]:
-    return next((f for f in _FAMILIES if f in model), None)
+    named = next((_NAMED_FAMILY[p] for p in model.split("-") if p in _NAMED_FAMILY), None)
+    return named or next((f for f in _FAMILIES if f in model), None)
+
+
+def _gemini_tier(mid: str) -> float:
+    """0 = priciest tier (Pro, Argon, Carbon); higher = cheaper."""
+    named = next((_GEMINI_NAMED[p] for p in mid.split("-") if p in _GEMINI_NAMED), None)
+    if named is not None:  # also for snapshots and previews such as gemini-4-hydrogen-001
+        return named
+    return _GEMINI_RANK.get(_family(mid) or "", 0)
 
 
 def _gemini_order(mid: str) -> tuple:
     ver = [int(x) if x.isdigit() else 0 for x in mid.replace("gemini-", "").split("-")[0].split(".")]
     major, minor = (ver + [0, 0])[:2]
-    return (-major, -minor, _GEMINI_RANK.get(_family(mid) or "", 0))
+    return (-major, -minor, _gemini_tier(mid), mid)
 
 
 def rolldown_chain(provider: str, chosen: str, offered: list[str]) -> list[str]:
@@ -738,10 +808,10 @@ def rolldown_chain(provider: str, chosen: str, offered: list[str]) -> list[str]:
         # Only plain stable ids (gemini-3.8-flash, gemini-4-argon): dated snapshots (-001), previews,
         # "-latest" aliases and variants share a model's quota or have tiny limits of their own.
         cands = sorted(dict.fromkeys(m for m in offered if _GEMINI_BARE.match(m)), key=_gemini_order)
-        tier = _GEMINI_RANK.get(_family(chosen) or "", 0)
+        tier = _gemini_tier(chosen)
         # Never a pricier tier (an older Pro after a newer Flash), never a newer model than the chosen one.
         start = cands.index(chosen) + 1 if chosen in cands else 0
-        tail = [m for m in cands[start:] if _GEMINI_RANK.get(_family(m) or "", 0) >= tier
+        tail = [m for m in cands[start:] if _gemini_tier(m) >= tier
                 and (chosen in cands or _family(m) in (_family(chosen), "flash-lite"))]
     else:
         best: dict[str, str] = {}
@@ -939,6 +1009,8 @@ class Insights:
             hit.pop("next_3_days", None)
         if not s.ai_tile_notes:
             hit.pop("notes", None)
+        if not s.ai_history_notes:
+            hit.pop("history", None)
         return {"status": "ok" if hit.get("text") else "error", **hit, "busy": key in self._busy,
                 "offline": offline, "limited": limited}
 
@@ -1018,7 +1090,8 @@ class Insights:
         inp = self._inputs(key)
         if inp is None:
             return {"status": "error", "error": "unknown station"}
-        facts = build_facts(**inp, units=self.svc.s.units())
+        facts = build_facts(**inp, units=self.svc.s.units(),
+                            history_days=HISTORY_DAYS if self.svc.s.ai_history_notes else 0)
         if facts is None:
             return {"status": "pending"}
         self._busy.add(key)
@@ -1030,7 +1103,8 @@ class Insights:
         self._new_sig.pop(key, None)
         s = self.svc.s
         system = system_prompt(s.ai_level, s.ai_sentences, s.ai_outlook, s.ai_tile_notes,
-                               s.ai_today_sentences, s.ai_3day_sentences, s.ai_note_sentences)
+                               s.ai_today_sentences, s.ai_3day_sentences, s.ai_note_sentences,
+                               s.ai_history_notes, s.ai_history_sentences)
         errors = []
         try:
             for prov in self.allowed():
@@ -1190,7 +1264,7 @@ class Insights:
 
 def public(st: dict) -> dict:
     """What the browser gets (no internal bookkeeping)."""
-    keep = ("status", "text", "today", "next_3_days", "notes", "provider", "model", "ts", "error", "busy",
+    keep = ("status", "text", "today", "next_3_days", "notes", "history", "provider", "model", "ts", "error", "busy",
             "offline", "limited")
     out = {k: st[k] for k in keep if k in st}
     if "sig" in st or "tried" in st:

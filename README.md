@@ -101,7 +101,7 @@ Everyday settings can be changed on the ⚙ **Settings page** in the browser. Th
 | `AI_PROVIDER` | `claude-first` | AI insight: `claude-first`, `gemini-first`, `claude` or `gemini`. `AI_SHOW=false` hides the card and stops calls |
 | `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` | (blank) | Optional. Easier: paste them on the ⚙ Settings page (write-only, kept in `secrets.json`) |
 | `AI_GEMINI_DAILY_MAX`, `AI_CLAUDE_DAILY_MAX`, `AI_CLAUDE_MONTHLY_USD`, `AI_EARLY_MAX`, `AI_PEERS` | `0`, `0`, `0`, `8`, `true` | AI limits (0 = none). Settings > AI limits has presets, including the Gemini free tier |
-| `AI_CLAUDE_MODEL`, `AI_GEMINI_MODEL`, `AI_REFRESH_MINUTES` | `claude-opus-5-5`, `gemini-flash-latest`, `60` | AI insight model and refresh |
+| `AI_CLAUDE_MODEL`, `AI_GEMINI_MODEL`, `AI_REFRESH_MINUTES` | `claude-opus-5-5`, `gemini-4-hydrogen`, `60` | AI insight model and refresh |
 | `BACKFILL_DAYS` | `365` | History downloaded on first start, 1 call per day |
 | `ALERT_LIGHTNING_SM` / `ALERT_GUST_KT` / `ALERT_FREEZE_F` | 10 / 30 / 32 | Alert thresholds |
 | `TEMPEST_USE_UDP` | `true` | Needs `network_mode: host` |
