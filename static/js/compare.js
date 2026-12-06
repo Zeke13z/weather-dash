@@ -1,0 +1,105 @@
+// Compare page: your station next to other Tempest stations, with a comfort score.
+import { $, api, fmt, cardinal, esc, connectStream, initTheme } from "./common.js";
+import { icon } from "./icons.js";
+
+let data = null;
+
+const isNum = (v) => typeof v === "number" && Number.isFinite(v);
+
+// Rows of the side-by-side table. best: how to pick the nicest value (null = no pick).
+const ROWS = [
+  { label: "Temperature", get: (r) => r.temp_f, show: (v) => fmt.t(v) },
+  { label: "Feels like", get: (r) => r.feels_f, show: (v) => fmt.t(v), best: (v) => -Math.abs(v - 72) },
+  { label: "Dew point", get: (r) => r.dew_f, show: (v) => fmt.t(v), best: (v) => -Math.max(v, 50) },
+  { label: "Humidity", get: (r) => r.rh, show: (v) => fmt.pct(v) },
+  { label: "Wind", get: (r) => r.wind_kt, show: (v, r) => (v < 1 ? "Calm" : `${cardinal(r.wind_dir)} ${fmt.kt(v)} kt`), best: (v) => -v },
+  { label: "Gusts", get: (r) => r.gust_kt, show: (v) => `${fmt.kt(v)} kt`, best: (v) => -v },
+  { label: "Rain today", get: (r) => r.rain_today_in, show: (v) => `${fmt.rain(v)} in`, best: (v) => -v },
+  { label: "Pressure", get: (r) => r.pressure_inhg, show: (v, r) => `${fmt.inhg(v)}${r.pressure_trend ? ` <span class="faint">${esc(r.pressure_trend)}</span>` : ""}` },
+  { label: "UV index", get: (r) => r.uv, show: (v) => fmt.n(v, 0) },
+  { label: "Lightning (1 h)", get: (r) => r.lightning?.count_1h, show: (v, r) => (v ? `${v} strike${v === 1 ? "" : "s"}${isNum(r.lightning?.last_distance_sm) ? `, ${Math.round(r.lightning.last_distance_sm)} SM` : ""}` : "None"), best: (v) => -v },
+  { label: "Today high / low", get: (r) => r.today?.high_f, show: (v, r) => `${fmt.t(v)} / ${fmt.t(r.today?.low_f)}` },
+  { label: "Rain chance today", get: (r) => r.today?.precip_prob, show: (v) => fmt.pct(v), best: (v) => -v },
+  { label: "Distance", get: (r) => r.distance_mi, show: (v) => (v === 0 ? "Home" : `${Math.round(v)} mi`) },
+];
+
+function scoreClass(s) { return !isNum(s) ? "" : s >= 80 ? "good" : s >= 55 ? "ok" : "poor"; }
+
+function freshness(r) {
+  if (r.waiting) return `<span class="faint">Waiting for its first reading…</span>`;
+  if (!r.ts) return `<span class="faint">No reading yet</span>`;
+  return `<span class="${r.stale ? "warn-text" : "faint"}">Updated ${fmt.ago(r.ts)}${r.stale ? " (stale)" : ""}</span>`;
+}
+
+function card(r) {
+  const best = data.best_id != null && r.id === data.best_id;
+  const reasons = r.reasons?.length ? `Docked for: ${r.reasons.map(esc).join(", ")}` : isNum(r.score) ? "Nothing to complain about" : "";
+  return `<div class="card cmp-card${best ? " best" : ""}">
+    <div class="cmp-top">
+      <div><div class="name">${esc(r.name)}${r.kind === "home" ? ` <span class="pill">Yours</span>` : ""}${best ? ` <span class="pill win">Nicest now</span>` : ""}</div>
+        <div class="small faint">${r.kind === "home" ? "Your station" : `${isNum(r.distance_mi) ? `${Math.round(r.distance_mi)} mi away · ` : ""}<a href="${esc(r.url)}" target="_blank" rel="noopener">#${esc(r.id)}</a>`}</div></div>
+      ${r.icon ? icon(r.icon, r.is_day !== 0, r.text || "") : ""}
+    </div>
+    <div class="cmp-mid">
+      <div class="now">${fmt.t(r.temp_f)}</div>
+      <div class="score ${scoreClass(r.score)}" title="Comfort score out of 100"><b>${isNum(r.score) ? r.score : "--"}</b><span>score</span></div>
+    </div>
+    <div class="muted">${[r.text ? esc(r.text) : "", isNum(r.feels_f) ? `feels ${fmt.t(r.feels_f)}` : ""].filter(Boolean).join(" · ")}</div>
+    <div class="small faint cmp-why">${reasons}</div>
+    <div class="small">${freshness(r)}</div>
+  </div>`;
+}
+
+function render() {
+  const rows = data.rows || [];
+  const peers = rows.filter((r) => r.kind === "station");
+  if (!peers.length) {
+    $("#winner").innerHTML = `<div class="card">No other stations yet. Add one on the <a href="/settings">⚙ Settings</a> page under <b>Other Tempest stations</b>. Paste a station number or a tempestwx.com/station/… link.</div>`;
+  } else {
+    const best = rows.find((r) => r.id === data.best_id);
+    const tied = best ? rows.filter((r) => r.score === best.score).length > 1 : false;
+    $("#winner").innerHTML = best
+      ? `<div class="card cmp-winner"><span class="small faint">Nicest weather right now</span><div><b>${tied ? "It's a tie" : esc(best.name)}</b> <span class="muted">${tied ? `at ${best.score}` : `scores ${best.score} out of 100`}</span></div></div>`
+      : `<div class="card muted">Waiting for live readings from the other stations. They arrive about once a minute.</div>`;
+  }
+  if (data.error) $("#winner").innerHTML += `<div class="card small warn-text" style="margin-top:10px">${esc(data.error)}</div>`;
+  $("#cards").innerHTML = rows.map(card).join("") || `<div class="card muted">Waiting for your station…</div>`;
+
+  const head = `<tr><th></th>${rows.map((r) => `<th>${esc(r.name)}</th>`).join("")}</tr>`;
+  const body = ROWS.map((row) => {
+    const vals = rows.map((r) => row.get(r));
+    let bestIdx = new Set();
+    const nums = vals.map((v, i) => (isNum(v) && !rows[i].stale ? row.best?.(v) : undefined));
+    const valid = nums.filter(isNum);
+    if (row.best && valid.length > 1 && new Set(valid).size > 1) {
+      const top = Math.max(...valid);
+      nums.forEach((n, i) => { if (n === top) bestIdx.add(i); });
+    }
+    return `<tr><th>${row.label}</th>${vals.map((v, i) => `<td class="${bestIdx.has(i) ? "hi" : ""}">${isNum(v) ? row.show(v, rows[i]) : "--"}</td>`).join("")}</tr>`;
+  }).join("");
+  $("#table").innerHTML = `<thead>${head}</thead><tbody>${body}</tbody>`;
+}
+
+const HOWTO = `<b>How the score works.</b> Every station starts at 100 and loses points for things most people don't enjoy:
+  feeling colder than 65° or hotter than 78° (2 points per degree), a dew point above 60° (muggy),
+  wind over 10 kt or gusts over 20 kt, rain falling now (−25) or earlier today (−5), lightning within 10 SM in the last hour (−30),
+  and very high UV (−5). Readings older than 20 minutes aren't scored. The highlighted cells in the table use the same ideas:
+  feels-like closest to 72°, lowest dew point (anything under 50° counts as equally nice), calmest wind, least rain and lightning.`;
+
+let pending = null;
+async function refresh() {
+  try { data = await api("/api/compare"); render(); } catch (e) { console.error(e); }
+}
+function soon() { if (!pending) pending = setTimeout(() => { pending = null; refresh(); }, 1500); }
+
+async function boot() {
+  const s = await api("/api/status");
+  $("#brand-name").textContent = s.station?.name || "Weather";
+  initTheme(s.station);
+  $("#howto").innerHTML = HOWTO;
+  await refresh();
+  connectStream({ compare: (d) => { data = d; render(); }, current: soon });
+  setInterval(refresh, 60000); // keeps "updated … ago" honest
+}
+
+boot().catch((e) => { $("#cards").innerHTML = `<div class="card">Couldn't load: ${esc(e.message)}</div>`; });

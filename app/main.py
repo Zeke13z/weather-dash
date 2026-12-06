@@ -56,6 +56,11 @@ async def aviation():
     return FileResponse(STATIC / "aviation.html")
 
 
+@app.get("/compare")
+async def compare_page():
+    return FileResponse(STATIC / "compare.html")
+
+
 @app.get("/settings")
 async def settings_page():
     return FileResponse(STATIC / "settings.html")
@@ -97,6 +102,26 @@ async def geocode(q: str = Query(..., min_length=2, max_length=80)):
     except Exception as exc:  # noqa: BLE001
         logging.getLogger("geocode").warning("City search failed: %s", exc)
         raise HTTPException(status_code=502, detail="City search is unavailable right now") from None
+
+
+@app.get("/api/tempest-station")
+async def tempest_station(q: str = Query(..., min_length=1, max_length=200)):
+    """Look up a public Tempest station by number or tempestwx.com link (Settings page)."""
+    from .peers import parse_station_ref
+    sid = parse_station_ref(q)
+    if not sid:
+        raise HTTPException(status_code=400, detail="Paste a station number like 230220 or a tempestwx.com/station/… link")
+    if sid == svc.station.station_id:
+        raise HTTPException(status_code=400, detail="That's your own station")
+    try:
+        return await svc.lookup_peer(sid)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
+@app.get("/api/compare")
+async def compare():
+    return svc.compare()
 
 
 @app.get("/api/status")

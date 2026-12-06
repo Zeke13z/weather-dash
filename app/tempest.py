@@ -101,6 +101,10 @@ class TempestRest:
     async def stations(self) -> dict:
         return await self.get("/stations")
 
+    async def station_meta(self, station_id: int) -> dict:
+        """Works for any public station, not only your own."""
+        return await self.get(f"/stations/{station_id}")
+
     async def device_obs(self, device_id: int, **params: Any) -> dict:
         return await self.get(f"/observations/device/{device_id}", **params)
 
@@ -117,9 +121,13 @@ class TempestRest:
 Handler = Callable[[dict], Awaitable[None]]
 
 
-async def websocket_loop(token: str, device_id: int, handler: Handler,
-                         on_status: Callable[[str], None]) -> None:
-    """Keep one WebSocket open forever, reconnecting with backoff."""
+async def websocket_loop(token: str, device_id: "int | list[int]", handler: Handler,
+                         on_status: Callable[[str], None], rapid: bool = True,
+                         label: str = "Tempest WebSocket") -> None:
+    """Keep one WebSocket open forever, reconnecting with backoff.
+    device_id can be a list to listen to several devices on one connection."""
+    devices = device_id if isinstance(device_id, list) else [device_id]
+    kinds = ("listen_start", "listen_rapid_start") if rapid else ("listen_start",)
     backoff = 1.0
     while True:
         started = time.monotonic()
@@ -127,9 +135,10 @@ async def websocket_loop(token: str, device_id: int, handler: Handler,
             async with websockets.connect(f"{WS_URL}?token={token}", ping_interval=30,
                                           open_timeout=20, max_size=2 ** 20) as ws:
                 on_status("connected")
-                for msg_type in ("listen_start", "listen_rapid_start"):
-                    await ws.send(json.dumps({"type": msg_type, "device_id": device_id,
-                                              "id": f"weather-dash-{msg_type}"}))
+                for dev in devices:
+                    for msg_type in kinds:
+                        await ws.send(json.dumps({"type": msg_type, "device_id": dev,
+                                                  "id": f"weather-dash-{msg_type}-{dev}"}))
                 async for raw in ws:
                     try:
                         msg = json.loads(raw)
@@ -140,7 +149,7 @@ async def websocket_loop(token: str, device_id: int, handler: Handler,
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - keep the loop alive
-            log.warning("Tempest WebSocket dropped: %s", exc)
+            log.warning("%s dropped: %s", label, exc)
         on_status("reconnecting")
         if time.monotonic() - started > 120:
             backoff = 1.0

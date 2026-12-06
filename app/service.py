@@ -15,6 +15,7 @@ from . import wx
 from .config import KNOWN_AIRPORTS, Airport, Settings
 from .db import History
 from .external import External, decode_metar
+from . import peers as peerlib
 from .tempest import RateLimiter, TempestRest, udp_listener, websocket_loop
 
 log = logging.getLogger("service")
@@ -87,6 +88,11 @@ class Service:
         self._wakes: dict[str, asyncio.Event] = {}
         self._models_lock = asyncio.Lock()
         self._airport_models: dict[str, dict] = {}
+        # Other people's stations (Compare page): latest obs per station id, model per id.
+        self.peer_obs: dict[int, dict] = {}
+        self._peer_models: dict[int, dict] = {}
+        self.peer_ws_status = "off"
+        self._peer_task: Optional[asyncio.Task] = None
         self.tasks: list[asyncio.Task] = []
 
     # ---- pub/sub for Server-Sent Events -------------------------------------
@@ -149,11 +155,14 @@ class Service:
         self.tasks.append(asyncio.create_task(self._loop(self.poll_obs, "obs_poll_seconds", "obs")))
         self.tasks.append(asyncio.create_task(self._loop(self.poll_forecast, "forecast_poll_seconds", "forecast")))
         self.tasks.append(asyncio.create_task(self._safe(self.backfill(), "backfill")))
+        self.tasks.append(asyncio.create_task(self._safe(self.peers_changed(refresh_models=True), "peers")))
         # Station coordinates may have changed from the defaults; refresh models now.
         await self._safe(self.poll_models(), "open-meteo")
         await self._safe(self.poll_nws(), "nws")
 
     async def stop(self) -> None:
+        if self._peer_task:
+            self.tasks.append(self._peer_task)
         for t in self.tasks:
             t.cancel()
         await asyncio.gather(*self.tasks, return_exceptions=True)
@@ -211,6 +220,9 @@ class Service:
         if changed & {"cities", "airports", "mag_declination"}:
             self.tasks = [t for t in self.tasks if not t.done()]
             self.tasks.append(asyncio.create_task(self._refresh_places()))
+        if "tempest_stations" in changed:
+            self.tasks = [t for t in self.tasks if not t.done()]
+            self.tasks.append(asyncio.create_task(self._safe(self.peers_changed(refresh_models=True), "peers")))
         self._cache.pop("current", None)
         self.publish("alerts", self.alerts())
 
@@ -311,6 +323,8 @@ class Service:
                 return
             self.udp_active = True
             self.last_udp_at = time.time()
+        elif msg.get("device_id") and self.station.device_id and msg["device_id"] != self.station.device_id:
+            return  # not our device
         if kind == "obs_st":
             for ob in msg.get("obs") or []:
                 await self.ingest_obs(ob, source)
@@ -341,6 +355,130 @@ class Service:
         """Periodic housekeeping: re-evaluate alerts so they expire on time."""
         self.publish("alerts", self.alerts())
 
+    # ---- other people's stations (Compare page) ------------------------------
+
+    async def lookup_peer(self, station_id: int) -> dict:
+        """Name, location and device of any public Tempest station (1 REST call)."""
+        if not self.rest:
+            raise ValueError("Adding Tempest stations needs a Tempest token (the demo can't look them up)")
+        try:
+            data = await self.rest.station_meta(station_id)
+        except RuntimeError as exc:
+            if "404" in str(exc) or "401" in str(exc) or "403" in str(exc):
+                raise ValueError(f"Station {station_id} wasn't found, or it isn't public") from None
+            raise ValueError("Tempest didn't answer. Try again in a minute.") from None
+        stations = data.get("stations") or []
+        if not stations:
+            raise ValueError(f"Station {station_id} wasn't found, or it isn't public")
+        meta = peerlib.shape_meta(stations[0])
+        if not meta["device_id"]:
+            raise ValueError(f"{meta['name']} has no Tempest sensor, so there's nothing to compare")
+        return meta
+
+    async def peers_changed(self, refresh_models: bool = False) -> None:
+        """Fill in missing names/locations, restart the peers' live feed, refresh models."""
+        if self.s.is_demo:
+            return
+        missing = []
+        for p in self.s.tempest_stations:
+            if p.get("device_id") and p.get("lat") is not None:
+                continue
+            try:
+                p.update(await self.lookup_peer(int(p["id"])))
+            except ValueError as exc:
+                missing.append(str(exc))
+        if missing:
+            self.errors["peers"] = "; ".join(missing)
+        else:
+            self.errors.pop("peers", None)
+        keep = {p["id"] for p in self.s.tempest_stations}
+        self.peer_obs = {k: v for k, v in self.peer_obs.items() if k in keep}
+        self._restart_peer_feed()
+        if refresh_models:
+            await self._safe(self.poll_models(), "open-meteo")
+        self.publish("compare", self.compare())
+
+    def _restart_peer_feed(self) -> None:
+        if self._peer_task:
+            self._peer_task.cancel()
+            self._peer_task = None
+        devices = sorted({int(p["device_id"]) for p in self.s.tempest_stations
+                          if p.get("device_id") and p["id"] != self.station.station_id})
+        if not devices or not self.s.use_websocket or not self.s.tempest_token:
+            self.peer_ws_status = "off"
+            return
+        self.peer_ws_status = "connecting"
+        self._peer_task = asyncio.create_task(websocket_loop(
+            self.s.tempest_token, devices, self.handle_peer_message, self._peer_ws_state,
+            rapid=False, label="Tempest WebSocket (other stations)"))
+
+    def _peer_ws_state(self, status: str) -> None:
+        self.peer_ws_status = status
+
+    async def handle_peer_message(self, msg: dict) -> None:
+        if msg.get("type") != "obs_st":
+            return
+        dev = msg.get("device_id")
+        peer = next((p for p in self.s.tempest_stations if p.get("device_id") == dev), None)
+        obs = msg.get("obs") or []
+        if not peer or not obs or not obs[-1]:
+            return
+        ob = obs[-1]
+        old = self.peer_obs.get(peer["id"])
+        if old and old["ob"][0] >= ob[0]:
+            return
+        self.peer_obs[peer["id"]] = {"ob": list(ob), "summary": msg.get("summary") or {}, "at": time.time()}
+        self.publish("compare", self.compare())
+
+    def compare(self) -> dict:
+        """Your station next to each added station, with a comfort score each."""
+        now_ts = time.time()
+        st = self.station
+        rows = []
+        c = self.current()
+        if c:
+            fc = self.forecast()
+            today = (fc.get("daily") or [{}])[0]
+            home = {
+                "ts": c["ts"], "temp_f": c["temp_f"], "rh": c["rh"], "dew_f": c["dew_f"],
+                "feels_f": c["feels_f"], "wind_kt": c["wind_kt"], "gust_kt": c["gust_kt"],
+                "wind_dir": c["wind_dir"], "rain_today_in": c["rain_today_in"],
+                "rain_rate_inhr": c["rain_rate_inhr"], "rain_last_hr_in": c["rain_last_hr_in"],
+                "pressure_inhg": c["altimeter_inhg"], "pressure_trend": c["pressure_trend"].get("label"),
+                "uv": c["uv"], "solar_wm2": c["solar_wm2"], "lightning": c["lightning"],
+            }
+            now = fc.get("now") or {}
+            rows.append({"kind": "home", "id": st.station_id, "name": st.name, "lat": st.lat, "lon": st.lon,
+                         "distance_mi": 0, **home, "text": now.get("text"), "icon": now.get("icon"),
+                         "is_day": now.get("is_day"), "today": {k: today.get(k) for k in ("high_f", "low_f", "precip_prob")}})
+        for p in self.s.tempest_stations:
+            if p["id"] == st.station_id:
+                continue
+            row = {"kind": "station", "id": p["id"], "name": p.get("name") or f"Station {p['id']}",
+                   "lat": p.get("lat"), "lon": p.get("lon"),
+                   "distance_mi": peerlib.distance_mi(st.lat, st.lon, p.get("lat"), p.get("lon")),
+                   "url": f"https://tempestwx.com/station/{p['id']}/"}
+            got = self.peer_obs.get(p["id"])
+            if got:
+                row.update(peerlib.peer_reading(got["ob"], got["summary"], p.get("elev_m")))
+            model = self._peer_models.get(p["id"]) or {}
+            mc = model.get("current") or {}
+            day = (model.get("daily") or [{}])[0]
+            row.update({"text": mc.get("text"), "icon": mc.get("icon"), "is_day": mc.get("is_day"),
+                        "today": {k: day.get(k) for k in ("high_f", "low_f", "precip_prob")}})
+            if not got:
+                row["waiting"] = True
+            rows.append(row)
+        for r in rows:
+            fresh = r.get("ts") and now_ts - r["ts"] < 20 * 60
+            r["stale"] = bool(r.get("ts")) and not fresh
+            r["score"], r["reasons"] = peerlib.comfort_score(r, now_ts) if fresh else (None, [])
+        scored = [r for r in rows if r["score"] is not None]
+        best = max(scored, key=lambda r: r["score"]) if len(scored) > 1 else None
+        return {"rows": rows, "best_id": best["id"] if best else None,
+                "feed": self.peer_ws_status if not self.s.is_demo else "demo",
+                "error": self.errors.get("peers")}
+
     # ---- third party --------------------------------------------------------
 
     def airport_defs(self) -> list[Airport]:
@@ -355,15 +493,18 @@ class Service:
         async with self._models_lock:
             cities = list(self.s.cities)
             apts = [a for a in self.airport_defs() if a.lat]
+            peers = [p for p in self.s.tempest_stations if p.get("lat") is not None and p.get("lon") is not None]
             coords = [(self.station.lat, self.station.lon)]
             coords += [(c.lat, c.lon) for c in cities]
             coords += [(a.lat, a.lon) for a in apts]
+            coords += [(p["lat"], p["lon"]) for p in peers]
             results = await self.ext.places(coords)
             if results:
                 self.home_model = results[0]
-                n = len(cities)
+                n, na = len(cities), len(apts)
                 self.places = [{"name": c.name, **r} for c, r in zip(cities, results[1:1 + n])]
-                self._airport_models = {a.icao: r for a, r in zip(apts, results[1 + n:])}
+                self._airport_models = {a.icao: r for a, r in zip(apts, results[1 + n:1 + n + na])}
+                self._peer_models = {p["id"]: r for p, r in zip(peers, results[1 + n + na:])}
         try:
             self.sounding = await self.ext.sounding(self.station.lat, self.station.lon)
             self.errors.pop("sounding", None)

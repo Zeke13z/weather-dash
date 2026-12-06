@@ -18,15 +18,18 @@ from pathlib import Path
 from typing import Any
 
 from .config import Place, Settings
+from .peers import MAX_PEERS, clean_entry
 
 # key, label, group, type, extra
-#   type: text | int | float | bool | cities | airports
+#   type: text | int | float | bool | cities | airports | stations
 #   live: True = applies immediately; False = needs a container restart
 FIELDS: list[dict[str, Any]] = [
     {"key": "home_name", "label": "Station name", "group": "Places", "type": "text", "live": True,
      "help": "Shown in the header. Leave as 'Home' to use the name from your Tempest account."},
     {"key": "cities", "label": "Other places", "group": "Places", "type": "cities", "live": True,
      "help": "Cities shown on the home page."},
+    {"key": "tempest_stations", "label": "Other Tempest stations", "group": "Places", "type": "stations", "live": True,
+     "help": "Public Tempest stations to compare with yours. Paste a station number or a tempestwx.com/station/… link."},
     {"key": "airports", "label": "Airports", "group": "Aviation", "type": "airports", "live": True,
      "help": "ICAO codes for the aviation page, e.g. KDAL."},
     {"key": "mag_declination", "label": "Magnetic declination (°E)", "group": "Aviation", "type": "float",
@@ -135,6 +138,17 @@ def validate(key: str, raw: Any) -> Any:
                 raise ValueError(f"'{name}' is listed twice")
             seen.add(name.lower())
             out.append(Place(name, lat, lon))
+        return out
+    if t == "stations":
+        if not isinstance(raw, list) or len(raw) > MAX_PEERS:
+            raise ValueError(f"Other Tempest stations: up to {MAX_PEERS}")
+        out, seen = [], set()
+        for item in raw:
+            e = clean_entry(item)
+            if e["id"] in seen:
+                raise ValueError(f"Station {e['id']} is listed twice")
+            seen.add(e["id"])
+            out.append(e)
         return out
     raise ValueError(f"unsupported type {t}")
 
