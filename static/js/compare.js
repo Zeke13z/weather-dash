@@ -1,5 +1,5 @@
 // Compare page: your station next to other Tempest stations, with a comfort score.
-import { $, api, fmt, cardinal, esc, connectStream, initTheme } from "./common.js";
+import { $, api, fmt, cv, unit, setUnits, cardinal, esc, connectStream, initTheme } from "./common.js";
 import { icon } from "./icons.js";
 
 let data = null;
@@ -12,15 +12,15 @@ const ROWS = [
   { label: "Feels like", get: (r) => r.feels_f, show: (v) => fmt.t(v), best: (v) => -Math.abs(v - 72) },
   { label: "Dew point", get: (r) => r.dew_f, show: (v) => fmt.t(v), best: (v) => -Math.max(v, 50) },
   { label: "Humidity", get: (r) => r.rh, show: (v) => fmt.pct(v) },
-  { label: "Wind", get: (r) => r.wind_kt, show: (v, r) => (v < 1 ? "Calm" : `${cardinal(r.wind_dir)} ${fmt.kt(v)} kt`), best: (v) => -v },
-  { label: "Gusts", get: (r) => r.gust_kt, show: (v) => `${fmt.kt(v)} kt`, best: (v) => -v },
-  { label: "Rain today", get: (r) => r.rain_today_in, show: (v) => `${fmt.rain(v)} in`, best: (v) => -v },
-  { label: "Pressure", get: (r) => r.pressure_inhg, show: (v, r) => `${fmt.inhg(v)}${r.pressure_trend ? ` <span class="faint">${esc(r.pressure_trend)}</span>` : ""}` },
+  { label: "Wind", get: (r) => r.wind_kt, show: (v, r) => (v < 1 ? "Calm" : `${cardinal(r.wind_dir)} ${fmt.kt(v)} ${unit.wind}`), best: (v) => -v },
+  { label: "Gusts", get: (r) => r.gust_kt, show: (v) => `${fmt.kt(v)} ${unit.wind}`, best: (v) => -v },
+  { label: "Rain today", get: (r) => r.rain_today_in, show: (v) => `${fmt.rain(v)} ${unit.rain}`, best: (v) => -v },
+  { label: "Pressure", get: (r) => r.pressure_inhg, show: (v, r) => `${fmt.inhg(v)} ${unit.p}${r.pressure_trend ? ` <span class="faint">${esc(r.pressure_trend)}</span>` : ""}` },
   { label: "UV index", get: (r) => r.uv, show: (v) => fmt.n(v, 0) },
-  { label: "Lightning (1 h)", get: (r) => r.lightning?.count_1h, show: (v, r) => (v ? `${v} strike${v === 1 ? "" : "s"}${isNum(r.lightning?.last_distance_sm) ? `, ${Math.round(r.lightning.last_distance_sm)} SM` : ""}` : "None"), best: (v) => -v },
+  { label: "Lightning (1 h)", get: (r) => r.lightning?.count_1h, show: (v, r) => (v ? `${v} strike${v === 1 ? "" : "s"}${isNum(r.lightning?.last_distance_sm) ? `, ${fmt.dist(r.lightning.last_distance_sm)} ${unit.dist}` : ""}` : "None"), best: (v) => -v },
   { label: "Today high / low", get: (r) => r.today?.high_f, show: (v, r) => `${fmt.t(v)} / ${fmt.t(r.today?.low_f)}` },
   { label: "Rain chance today", get: (r) => r.today?.precip_prob, show: (v) => fmt.pct(v), best: (v) => -v },
-  { label: "Distance", get: (r) => r.distance_mi, show: (v) => (v === 0 ? "Home" : `${Math.round(v)} mi`) },
+  { label: "Distance", get: (r) => r.distance_mi, show: (v) => (v === 0 ? "Home" : `${fmt.dist(v)} ${unit.dist}`) },
 ];
 
 function scoreClass(s) { return !isNum(s) ? "" : s >= 80 ? "good" : s >= 55 ? "ok" : "poor"; }
@@ -37,7 +37,7 @@ function card(r) {
   return `<div class="card cmp-card${best ? " best" : ""}">
     <div class="cmp-top">
       <div><div class="name">${esc(r.name)}${r.kind === "home" ? ` <span class="pill">Yours</span>` : ""}${best ? ` <span class="pill win">Nicest now</span>` : ""}</div>
-        <div class="small faint">${r.kind === "home" ? "Your station" : `${isNum(r.distance_mi) ? `${Math.round(r.distance_mi)} mi away · ` : ""}<a href="${esc(r.url)}" target="_blank" rel="noopener">#${esc(r.id)}</a>`}</div></div>
+        <div class="small faint">${r.kind === "home" ? "Your station" : `${isNum(r.distance_mi) ? `${fmt.dist(r.distance_mi)} ${unit.dist} away · ` : ""}<a href="${esc(r.url)}" target="_blank" rel="noopener">#${esc(r.id)}</a>`}</div></div>
       ${r.icon ? icon(r.icon, r.is_day !== 0, r.text || "") : ""}
     </div>
     <div class="cmp-mid">
@@ -46,7 +46,7 @@ function card(r) {
     </div>
     <div class="muted">${[r.text ? esc(r.text) : "", isNum(r.feels_f) ? `feels ${fmt.t(r.feels_f)}` : ""].filter(Boolean).join(" · ")}</div>
     <div class="small faint cmp-why">${reasons}</div>
-    <div class="small">${freshness(r)}</div>
+    <div class="small">${freshness(r)} · <a href="${r.kind === "home" ? "/" : `/?station=${encodeURIComponent(r.id)}`}">Open dashboard</a></div>
   </div>`;
 }
 
@@ -83,11 +83,12 @@ function render() {
   $("#table").innerHTML = `<thead>${head}</thead><tbody>${body}</tbody>`;
 }
 
-const HOWTO = `<b>How the score works.</b> Every station starts at 100 and loses points for things most people don't enjoy:
-  feeling colder than 65° or hotter than 78° (2 points per degree), a dew point above 60° (muggy),
-  wind over 10 kt or gusts over 20 kt, rain in the last hour (−25) or earlier today (−5), lightning within 10 SM in the last hour (−30),
-  and very high UV (−5). Readings older than 20 minutes aren't scored. The highlighted cells in the table use the same ideas:
-  feels-like closest to 72°, lowest dew point (anything under 50° counts as equally nice), calmest wind, least rain and lightning.`;
+const HOWTO = () => `<b>How the score works.</b> Every station starts at 100 and loses points for things most people don't enjoy:
+  feeling colder than ${fmt.t(65)} or hotter than ${fmt.t(78)} (points for each degree past them), a dew point above ${fmt.t(60)} (muggy),
+  wind over ${fmt.kt(10)} ${unit.wind} or gusts over ${fmt.kt(20)} ${unit.wind}, rain in the last hour (−25) or earlier today (−5),
+  lightning within ${fmt.dist(10)} ${unit.dist} in the last hour (−30), and very high UV (−5). Readings older than 20 minutes aren't scored.
+  The highlighted cells in the table use the same ideas: feels-like closest to ${fmt.t(72)}, lowest dew point (anything under ${fmt.t(50)} counts as equally nice),
+  calmest wind, least rain and lightning. Every station is shown in the units picked on the Settings page.`;
 
 let pending = null;
 async function refresh() {
@@ -99,7 +100,8 @@ async function boot() {
   const s = await api("/api/status");
   $("#brand-name").textContent = s.station?.name || "Weather";
   initTheme(s.station);
-  $("#howto").innerHTML = HOWTO;
+  setUnits(s.units);
+  $("#howto").innerHTML = HOWTO();
   await refresh();
   connectStream({ compare: (d) => { data = d; render(); }, current: soon });
   setInterval(refresh, 60000); // keeps "updated … ago" honest
