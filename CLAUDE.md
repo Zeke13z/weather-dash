@@ -1,6 +1,6 @@
 # Instructions for AI agents
 
-Start with **[docs/PROJECT_GUIDE.md](docs/PROJECT_GUIDE.md)**. It's the master lookup for this project. Read its Quick index and open only the section you need.
+Start with **[docs/PROJECT_GUIDE.md](docs/PROJECT_GUIDE.md)**. It's the master lookup for this project. Read its Quick index and open only the section you need. For the *why* (owner preferences, design decisions, traps), read **[docs/DESIGN_NOTES.md](docs/DESIGN_NOTES.md)** and add to it when you decide something new.
 
 Rules (full wording at the end of the guide):
 1. If a change affects what the user sees or does, or something the next agent needs to understand, update the matching section of `docs/PROJECT_GUIDE.md` in the same commit, and add a dated Change log entry. Small fixes with no user-facing or design impact don't need one.
