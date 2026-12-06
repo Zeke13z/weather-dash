@@ -236,10 +236,10 @@ The Aviation page has a **Station METAR** card that writes a METAR from the Temp
 
 How it's coded (`app/stationmetar.py`):
 - **Ident** is the ⚙ setting "Station METAR ident" (default `TMPS`, any 4 letters/digits). Added stations use `T` plus the last 3 digits of their number.
-- **Wind** is the vector average over the window. A gust is shown when the peak beats the mean by 10 kt or more. If the direction swings 60° or more: `VRB` at 6 kt or less, otherwise a `dddVddd` group.
-- **Weather**: rain intensity from the last 10 minutes even in 60-minute mode (under 0.10 in/hr light, over 0.30 heavy), `GR` for hail, `TS` for lightning within 5 SM, `VCTS` for 5–10 SM, and `LTG DSNT` in remarks beyond that.
+- **Wind** is the vector average over the window. A gust (the 10-minute peak) is shown when the peak and lull in the last 10 minutes differ by 10 kt or more. If the direction swings 60° or more: `VRB` at 6 kt or less, otherwise a `dddVddd` group. A swing of 180° or more is always `VRB`.
+- **Weather**: rain intensity from the last 10 minutes even in 60-minute mode (0.10 in/hr or less is light, over 0.30 heavy; the rate uses the minutes covered, so 5-minute power-save readings work), `GR` for hail. Lightning uses only the last 15 minutes and nautical miles, like FAA automated stations: `TS` within 5 NM, `VCTS` 5–10 NM, `LTG DSNT` (remarks) 10–30 NM.
 - **Temperature/dew point** and the **altimeter** are averages over the window.
-- **Remarks**: `TEMPEST NO VIS OR SKY SENSOR`, peak wind (25 kt or more), `SLP`, hourly rain `P`, the exact `T` group, and the 3-hour pressure tendency `5appp` (home only).
+- **Remarks**: `TEMPEST NO VIS OR SKY SENSOR`, peak wind (over 25 kt), `SLP`, hourly rain `P`, the exact `T` group, and the 3-hour pressure tendency `5appp` (home only).
 - **Not included**: visibility and sky cover, because a Tempest has no visibility sensor or ceilometer. It is not an official observation.
 
 Added stations only have readings since the app last started (their past data can't be downloaded with our token), so the card says when it covers less time than asked.

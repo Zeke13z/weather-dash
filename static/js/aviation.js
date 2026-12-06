@@ -172,13 +172,21 @@ async function renderTrends() {
 const SM = { station: "home", window: 10 };
 try { SM.window = +(localStorage.getItem("wd-smw") || 10) === 60 ? 60 : 10; SM.station = localStorage.getItem("wd-sms") || "home"; } catch { /* private mode */ }
 
+let smSeq = 0, smChoices = "";
 async function renderStationMetar() {
+  const seq = ++smSeq;
   let d;
   try { d = await api(`/api/station-metar?station=${encodeURIComponent(SM.station)}&window=${SM.window}`); }
-  catch { $("#sm-card").innerHTML = `<div class="muted">Station METAR unavailable.</div>`; return; }
+  catch { if (seq === smSeq) $("#sm-card").innerHTML = `<div class="muted">Station METAR unavailable.</div>`; return; }
+  if (seq !== smSeq) return; // a newer request (other station or window) is on its way
   const sel = $("#sm-station");
   if (!d.choices.some((c) => c.id === SM.station)) { SM.station = "home"; return renderStationMetar(); }
-  sel.innerHTML = d.choices.map((c) => `<option value="${esc(c.id)}" ${c.id === SM.station ? "selected" : ""}>${esc(c.name)}</option>`).join("");
+  const key = JSON.stringify(d.choices);
+  if (key !== smChoices) { // rebuild only when the list changes, so an open dropdown isn't closed
+    smChoices = key;
+    sel.innerHTML = d.choices.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("");
+  }
+  sel.value = SM.station;
   sel.hidden = d.choices.length < 2;
   $$("[data-smw]").forEach((b) => b.setAttribute("aria-pressed", String(+b.dataset.smw === SM.window)));
   if (!d.metar) { $("#sm-card").innerHTML = `<div class="muted">${esc(d.reason || "No readings yet")}</div>`; return; }
@@ -193,7 +201,7 @@ async function renderStationMetar() {
       ${kv("Nearest lightning", Number.isFinite(x.closest_lightning_sm) ? `${Math.round(x.closest_lightning_sm)} SM` : "None")}${kv("3 h tendency", Number.isFinite(x.tendency_3h_mb) ? `${fmt.signed(x.tendency_3h_mb, 1)} hPa` : "--")}
     </div>
     <p class="small faint" style="margin:10px 0 0">${SM.window === 60 ? "Averages of the last 60 minutes" : "Averages of the last 10 minutes"} (${x.count} readings, ending ${fmt.time(x.to_ts)})${age}.
-      Wind is the vector mean; gusts show when the peak beats the mean by 10 kt. Rain intensity uses the last 10 minutes.
+      Wind is the vector mean; gusts show when peak and lull in the last 10 minutes differ by 10 kt. Rain intensity uses the last 10 minutes, lightning the last 15 (TS within 5 NM, VCTS 5–10 NM).
       No visibility or cloud groups: a Tempest has no sensors for them.${d.note ? ` ${esc(d.note)}.` : ""}</p>`;
 }
 

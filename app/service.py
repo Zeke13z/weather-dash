@@ -515,7 +515,7 @@ class Service:
                 "SELECT * FROM obs WHERE ts BETWEEN ? AND ? ORDER BY ts", (start, latest)).fetchall()]
             out = stationmetar.build(
                 rows, ident=self.s.metar_ident, elev_m=self.station.elev_m, window_min=window,
-                strikes=self.db.strikes_since(start), rain_last_hr_mm=self.db.rain_since(latest - 3599),
+                strikes=self.db.strikes_since(latest - 900), rain_last_hr_mm=self.db.rain_since(latest - 3599),
                 pressure_3h_mb=self.db.value_near("station_mb", latest - 10800))
             return {**base, **out, "name": self.station.name}
         p = next((x for x in self.s.tempest_stations if str(x["id"]) == station), None)
@@ -527,12 +527,12 @@ class Service:
                     "reason": "Waiting for this station's readings (about one a minute)"}
         end = hist[-1]["ts"]
         rows = [r for r in hist if r["ts"] > end - window * 60]
-        old = [r for r in hist if abs(r["ts"] - (end - 10800)) <= 600]
+        old = [r for r in hist if abs(r["ts"] - (end - 10800)) <= 600 and r.get("station_mb") is not None]
         summary = (self.peer_obs.get(p["id"]) or {}).get("summary") or {}
         out = stationmetar.build(
             rows, ident=f"T{str(p['id'])[-3:]:0>3}", elev_m=p.get("elev_m"), window_min=window,
             rain_last_hr_mm=summary.get("precip_total_1h"),
-            pressure_3h_mb=old[0]["station_mb"] if old else None)
+            pressure_3h_mb=min(old, key=lambda r: abs(r["ts"] - (end - 10800)))["station_mb"] if old else None)
         covered = (end - hist[0]["ts"]) / 60 + 1
         note = None if covered >= window else f"Only {round(covered)} min of readings so far (history starts when the app does)"
         return {**base, **out, "name": p.get("name"), "note": note}

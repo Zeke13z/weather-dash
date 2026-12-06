@@ -243,14 +243,14 @@ def test_peer_feed_and_compare():
 def test_station_metar_build():
     from app import stationmetar as sm
     now = 1796538000
-    rows = [{"ts": now - 540 + i * 60, "wind_avg": 5.0, "wind_gust": 13.0 if i == 5 else 7.0,
+    rows = [{"ts": now - 540 + i * 60, "wind_avg": 5.0, "wind_gust": 14.0 if i == 5 else 7.0,
              "wind_dir": 350 if i % 2 else 10, "station_mb": 990.0, "temp_c": 21.6, "rh": 60,
              "rain_mm": 0.3, "precip_type": 1, "strike_count": 1 if i == 9 else 0, "strike_dist_km": 7}
             for i in range(10)]
     r = sm.build(rows, ident="TMPS", elev_m=180, window_min=10, now=now, rain_last_hr_mm=3.0, pressure_3h_mb=991.2)
     m = r["metar"]
-    assert m.startswith("METAR TMPS 060620Z AUTO 36010G25KT +TSRA 22/14 A2985 RMK")
-    assert "PK WND 35025/0616" in m and "T02160135" in m and "P0012" in m and "57012" in m
+    assert m.startswith("METAR TMPS 060620Z AUTO 36010G27KT +TSRA 22/14 A2985 RMK")
+    assert "PK WND 35027/0616" in m and "T02160135" in m and "P0012" in m and "57012" in m
     calm = sm.build([{"ts": now, "wind_avg": 0.2, "wind_dir": 100, "temp_c": -0.4, "rh": 90, "station_mb": 1000}],
                     ident="TMPS", elev_m=100, window_min=10, now=now)["metar"]
     assert "00000KT" in calm and " M00/M02 " in calm and "+TS" not in calm
@@ -260,6 +260,25 @@ def test_station_metar_build():
     strong = [{"ts": now - 60 * i, "wind_avg": 6.0, "wind_dir": d} for i, d in enumerate([90, 160, 120, 100])]
     assert " 12012KT 090V160 " in sm.build(sorted(strong, key=lambda r: r["ts"]), ident="TMPS", elev_m=0, window_min=10, now=now)["metar"]
     assert sm.build([], ident="TMPS", elev_m=0, window_min=10)["metar"] is None
+    # Review fixes: exactly 25 kt peak gets no PK WND; -2.5 C is M02; -0.04 C is T0000; P rounds, not ceil.
+    base = {"wind_avg": 5.0, "wind_dir": 180, "station_mb": 1000, "rh": 90}
+    m = sm.build([{**base, "ts": now, "wind_gust": 12.861, "temp_c": -2.5}], ident="TMPS", elev_m=0, window_min=10,
+                 now=now, rain_last_hr_mm=0.26)["metar"]
+    assert "PK WND" not in m and " M02/" in m and "P0001" in m
+    assert "T0000" in sm.build([{**base, "ts": now, "temp_c": -0.04}], ident="TMPS", elev_m=0, window_min=10, now=now)["metar"]
+    # Lightning older than 15 minutes is not a thunderstorm now; distances are in NM (8.5 km = 4.6 NM is TS).
+    hour = [{**base, "ts": now - 3540 + 60 * i, "temp_c": 20, "strike_count": 1 if i == 0 else 0, "strike_dist_km": 3}
+            for i in range(60)]
+    assert "TS" not in sm.build(hour, ident="TMPS", elev_m=0, window_min=60, now=now)["metar"].split(" RMK")[0]
+    assert " TS " in sm.build([{**base, "ts": now, "temp_c": 20}], ident="TMPS", elev_m=0, window_min=10, now=now,
+                              strikes=[{"ts": now, "distance_km": 8.5}])["metar"]
+    # Wind from every direction is VRB even when strong.
+    box = [{"ts": now - 60 * (4 - i), "wind_avg": 6.0, "wind_dir": d} for i, d in enumerate([0, 90, 180, 270, 45])]
+    assert " VRB" in sm.build(box, ident="TMPS", elev_m=0, window_min=10, now=now)["metar"]
+    # Rain in 5-minute power-save rows: 0.5 mm per 5 min is 0.24 in/hr, moderate (no + or -).
+    rain = [{**base, "ts": now - 300 * (1 - i), "temp_c": 20, "rain_mm": 0.5, "precip_type": 1, "interval_min": 5}
+            for i in range(2)]
+    assert " RA " in sm.build(rain, ident="TMPS", elev_m=0, window_min=10, now=now)["metar"]
 
 
 def test_station_metar_service_home_and_peer():

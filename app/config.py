@@ -6,6 +6,7 @@ or pass it to the container with `-e TEMPEST_TOKEN=...`.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -52,6 +53,11 @@ def _int(name: str, default: int) -> int:
 def _bool(name: str, default: bool) -> bool:
     val = _env(name, "1" if default else "0").lower()
     return val in ("1", "true", "yes", "on")
+
+
+def _metar_ident(v: str) -> str:
+    v = (v or "").strip().upper()
+    return v if re.fullmatch(r"[A-Z0-9]{4}", v) else "TMPS"
 
 
 @dataclass
@@ -131,7 +137,7 @@ class Settings:
     airports: list[str] = field(default_factory=lambda: [
         a.strip().upper() for a in _env("AIRPORTS", "KF46,KDAL,KDFW").split(",") if a.strip()])
     # Identifier printed in the Station METAR (a made-up one: the station isn't an airport).
-    metar_ident: str = field(default_factory=lambda: (_env("METAR_IDENT", "TMPS").upper()[:4] or "TMPS"))
+    metar_ident: str = field(default_factory=lambda: _metar_ident(_env("METAR_IDENT", "TMPS")))
     mag_declination: float = field(default_factory=lambda: _float("MAG_DECLINATION", 2.7))
 
     # Fallback location (used in demo mode or if the station has no coordinates).
