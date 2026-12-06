@@ -59,6 +59,16 @@ function input(f) {
     return `<select class="in" id="${id}">${f.choices.map(([val, label]) => `<option value="${esc(val)}" ${val === v ? "selected" : ""}>${esc(label)}</option>`).join("")}</select>`;
   }
   if (f.type === "text") return `<input class="in" type="text" id="${id}" value="${esc(v)}" maxlength="60">`;
+  if (f.type === "model") return `<input class="in" type="text" id="${id}" value="${esc(v)}" maxlength="64" spellcheck="false">`;
+  if (f.type === "secret") {
+    // Write-only: the server never sends a saved key back, only whether one is saved.
+    const typed = typeof draft[f.key] === "string" ? draft[f.key] : "";
+    const removing = draft[f.key] === null;
+    const ph = removing ? "Will be removed when you save"
+      : f.is_set ? `Saved${f.hint ? ` (ends …${f.hint})` : ""}${f.from_env ? " from the server's environment" : ""}. Paste a new key to replace it.`
+      : "Paste your API key";
+    return `<input class="in" type="password" id="${id}" value="${esc(typed)}" placeholder="${esc(ph)}" autocomplete="off" spellcheck="false" style="min-width:min(100%,340px)">`;
+  }
   if (f.type === "ident") return `<input class="in short" type="text" id="${id}" value="${esc(v)}" maxlength="4" style="text-transform:uppercase">`;
   if (f.type === "airports") {
     return `<div class="chips" id="${id}">${v.map((a) => `<span class="chip on">${esc(a)}<button type="button" data-del="${esc(a)}" aria-label="Remove ${esc(a)}">×</button></span>`).join("")}
@@ -88,12 +98,28 @@ function render() {
         ${fields.filter((f) => f.group === g).map((f) => `
           <div class="setting" data-key="${f.key}">
             <div class="s-label"><label for="f-${f.key}">${esc(labelOf(f))}</label>
-              ${f.live ? "" : `<span class="tag">restart</span>`}${(f.key in draft ? draft[f.key] !== null : f.overridden) ? `<button type="button" class="link" data-reset="${f.key}">Reset to default</button>` : ""}
+              ${f.live ? "" : `<span class="tag">restart</span>`}${(f.key in draft ? draft[f.key] !== null : f.overridden) ? `<button type="button" class="link" data-reset="${f.key}">${f.type === "secret" ? "Remove saved key" : "Reset to default"}</button>` : ""}
               <div class="faint small">${esc(f.help || "")}</div></div>
             <div class="s-input">${input(f)}</div>
           </div>`).join("")}
       </div></section>`).join("");
   wire();
+  showInsightStatus();
+}
+
+// Under the AI insight setting: is it working, and if not, why (e.g. a rejected key).
+async function showInsightStatus() {
+  const row = $('[data-key="ai_provider"] .s-label');
+  if (!row) return;
+  let st;
+  try { st = await api("/api/insight"); } catch { return; }
+  const old = $("#ai-status");
+  if (old) old.remove();
+  const msg = st.status === "off" ? "" : st.status === "no-key" ? "Not running: no API key saved yet."
+    : st.status === "pending" || st.busy ? "Getting the first insight…"
+    : st.error && !st.stale ? `Last try failed: ${st.error}`
+    : `Working. Last insight ${new Date(st.ts * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} from ${st.model || st.provider}${st.stale ? ` (latest refresh failed: ${st.error})` : ""}.`;
+  if (msg) row.insertAdjacentHTML("beforeend", `<div id="ai-status" class="small" style="margin-top:4px">${esc(msg)}</div>`);
 }
 
 function wire() {
@@ -115,6 +141,26 @@ function wire() {
       });
     } else if (f.type === "choice") el.addEventListener("change", () => setDraft(f, el.value));
     else if (f.type === "text") el.addEventListener("input", () => setDraft(f, el.value.trim() || "Home"));
+    else if (f.type === "model") {
+      el.addEventListener("input", () => {
+        const v = el.value.trim();
+        const ok = /^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$/.test(v);
+        el.classList.toggle("bad", !ok);
+        if (ok) setDraft(f, v); else delete draft[f.key];
+        badInputs[f.key] = !ok;
+        updateBar();
+      });
+    } else if (f.type === "secret") {
+      el.addEventListener("input", () => {
+        const v = el.value.trim();
+        el.classList.remove("bad");
+        badInputs[f.key] = false;
+        if (!v) delete draft[f.key];
+        else if (v.length < 20 || /\s/.test(v)) { el.classList.add("bad"); badInputs[f.key] = true; delete draft[f.key]; }
+        else draft[f.key] = v;
+        updateBar();
+      });
+    }
     else if (f.type === "ident") {
       el.addEventListener("input", () => {
         const v = el.value.trim().toUpperCase();
@@ -343,6 +389,8 @@ async function boot() {
   initStationNav([]); // keeps the chosen station on the nav links
   render();
   renderUpdates();
+  // Links like /settings#f-ai_provider jump to that setting once the form exists.
+  if (location.hash.startsWith("#f-")) document.getElementById(location.hash.slice(1))?.scrollIntoView({ block: "center" });
   $("#save").addEventListener("click", save);
   $("#discard").addEventListener("click", () => { draft = {}; render(); updateBar(); });
   window.addEventListener("beforeunload", (e) => { if (Object.keys(draft).length) e.preventDefault(); });

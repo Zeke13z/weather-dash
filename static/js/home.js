@@ -10,6 +10,40 @@ const q = (path) => withStation(path);
 let scene = null;
 let wmap = null;
 
+// ---------- AI insight ----------
+const AI_NAMES = { "claude-opus-5-5": "Claude Opus 5.5", "claude-sonnet-5-5": "Claude Sonnet 5.5", "claude-haiku-5-5": "Claude Haiku 5.5" };
+let aiSeq = 0;
+async function loadInsight(pushed) {
+  const seq = ++aiSeq;
+  let st = pushed;
+  if (!st) {
+    try { st = await api(q("/api/insight")); } catch { return; }
+    if (seq !== aiSeq) return;
+  }
+  renderInsight(st);
+}
+function renderInsight(st) {
+  const card = $("#ai-card"), text = $("#ai-text"), meta = $("#ai-meta");
+  if (!st || st.status === "off") { card.hidden = true; return; }
+  card.hidden = false;
+  text.classList.toggle("dim", !st.text);
+  if (st.status === "no-key") {
+    text.innerHTML = `Add a Claude or Gemini API key in <a href="${withStation("/settings")}#f-ai_provider">⚙ Settings → AI insight</a> to get a meteorologist's read on what's changing.`;
+    meta.textContent = "";
+    return;
+  }
+  if (!st.text) {
+    text.textContent = st.status === "pending" || st.busy ? "Working on it: reading the station's trends and the forecast…"
+      : `Couldn't get an insight right now (${st.error || "unknown error"}). It will try again in about 10 minutes.`;
+    meta.textContent = "";
+    return;
+  }
+  text.textContent = st.text;
+  const who = AI_NAMES[st.model] || st.model || st.provider;
+  meta.textContent = `· ${who} · ${fmt.time(st.ts)}${st.stale ? " · couldn't refresh, showing the last one" : ""}`;
+  meta.title = st.error || "";
+}
+
 // ---------- hero ----------
 function renderHero() {
   const c = S.current, f = S.forecast;
@@ -425,9 +459,12 @@ async function boot() {
     } catch { /* offline, or the station was removed */ }
   };
   const common = {
+    insight: (e) => { if (e.station === "*" || e.station === VIEW) loadInsight(e.station === "*" ? null : e); },
     places: (p) => { S.places = p; renderCities(); wmap?.drawPlaces(p, S.airports); },
     airports: (a) => { S.airports = a; wmap?.drawPlaces(S.places, a); },
   };
+  loadInsight();
+  setInterval(() => loadInsight(), 10 * 60 * 1000);
   connectStream(PEER ? {
     ...common,
     station: (e) => { if (String(e.id) === VIEW) { refreshPeer(); loadWindTrace(); } },

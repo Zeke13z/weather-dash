@@ -210,6 +210,15 @@ async def bootstrap(station: str = STATION_Q):
     return out
 
 
+@app.get("/api/insight")
+async def insight(station: str = STATION_Q):
+    """The AI weather insight for a station (cached; refreshed in the background when due)."""
+    from .insights import public
+    pick = _Pick(station)
+    svc.insights.kick(pick.key)
+    return {"station": pick.key, **public(svc.insights.state(pick.key))}
+
+
 @app.get("/api/wind-trace")
 async def wind_trace(minutes: int = Query(3, ge=1, le=5), station: str = STATION_Q):
     """Recent wind samples (kt, direction from) for the Wind trace on the home page."""

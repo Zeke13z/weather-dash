@@ -13,3 +13,7 @@ __pycache__/
 *.pyc
 .venv/
 .DS_Store
+
+# Settings-page saves (AI keys live in secrets.json)
+secrets.json
+settings.json

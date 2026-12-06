@@ -19,6 +19,7 @@ This is the master lookup file for anyone, human or AI, who works on this projec
 | Compare with other people's Tempest stations | [5.3 Compare page](#53-compare-page) |
 | Read the Wind trace (time hodograph) | [5.6 Wind trace](#56-wind-trace-home-page) |
 | Show an added station on the home page, or change units / map background | [5.5 Station switcher, units and map](#55-station-switcher-units-and-map) |
+| Set up or change the AI weather insight (Claude / Gemini keys) | [5.7 AI insight](#57-ai-insight-home-page) |
 | Understand the Station METAR on the Aviation page | [5.4 Station METAR](#54-station-metar-aviation-page) |
 | Change a setting (cities, airports, alerts) | [6. Settings](#6-settings): use the ⚙ Settings page |
 | Run or deploy it | [7. Running and deploying](#7-running-and-deploying) |
@@ -99,6 +100,7 @@ Open-Meteo, AWC, NWS ─┘        │
 | `peers.py` | Other people's Tempest stations for the Compare page: reading a station number or link, turning their live readings into compare rows, and the comfort score. No network code. | Changing the Compare page numbers or the score |
 | `stationmetar.py` | Builds the "Station METAR" on the Aviation page from your station's (or an added station's) readings over the last 10 or 60 minutes, following METAR coding rules. No network code. | Changing how the station METAR is coded |
 | `updates.py` | Software updates, app side: which version is running, "Check for updates" against GitHub, marking a new version good after a minute, and restarting on request. | Changing the update button or checks |
+| `insights.py` | The AI weather insight: builds a compact snapshot of the station's trends and forecast (in the chosen units), asks Claude or Gemini for 1–3 sentences, falls back to the other one, and caches the answer. | Changing the prompt, the providers or how often it refreshes |
 | `mock.py` | Demo mode: a fake station, forecast and METARs, used when there's no token. | Improving the demo |
 | `../launcher.py` | **Not in `app/`.** The container's start command: downloads the newest code from GitHub and rolls back a version that crashes. Baked into the image, standard library only. | Changing how updates are fetched (needs `./update.sh` to take effect) |
 | `main.py` | The web server: page routes, the JSON API, and the live stream. | Adding an API endpoint |
@@ -136,7 +138,8 @@ API endpoints (all in `main.py`; all return JSON):
 | `/api/update/apply` | `POST`: restart so the launcher installs the newest version (needs the settings password if one is set) |
 | `/api/compare` | Your station and each added station, with comfort scores |
 | `/api/station-metar?station=home&window=10` | A METAR-style report built from a station's own readings. `station` is `home` or an added station's number; `window` is 10 or 60 minutes. |
-| `/api/stream` | The live push stream. Event names: `current`, `wind`, `strike`, `precip_start`, `forecast`, `alerts`, `places`, `airports`, `compare`, `station` (an added station got a new reading), `display` (units or map changed: open pages reload) |
+| `/api/insight?station=home` | The AI insight for a station: `status` (`ok`, `pending`, `no-key`, `off`, `error`), `text`, `provider`, `model`, `ts`, `stale`, `error`. Starts a background refresh when one is due. |
+| `/api/stream` | The live push stream. Event names: `current`, `wind`, `strike`, `precip_start`, `forecast`, `alerts`, `places`, `airports`, `compare`, `station` (an added station got a new reading), `display` (units or map changed: open pages reload), `insight` (a new AI insight; `station` is `*` after a settings change) |
 | `/healthz` | Docker health check |
 
 ### 2.3 Frontend files (`static/`)
@@ -265,6 +268,18 @@ A hodograph like a weather balloon's wind plot, but through time instead of heig
 - Stats: vector average, speed range, direction range, and steadiness (vector average ÷ average speed; 100% = every sample from the same direction).
 - API: `/api/wind-trace?minutes=1..5&station=…`.
 
+### 5.7 AI insight (home page)
+
+A "Forecaster's take" card under the 3D sky: 1 to 3 sentences from an AI playing "the world's greatest weatherman" (dual PhDs from Embry-Riddle) on **why** the data points to a change and what it means for the next 6–72 hours. It works for your station and for added stations.
+
+- **Setup:** ⚙ Settings → **AI insight**. Paste an Anthropic API key (console.anthropic.com; a claude.ai subscription can't be used) and/or a Google Gemini key (aistudio.google.com). With both, the provider setting picks which goes first and the other is the backup. Keys are typed only in the app, never into a chat.
+- **How keys are kept:** they are the one exception to "no secrets on the Settings page." The fields are write-only: saved in `secrets.json` next to `settings.json` (owner read/write only, never in `settings.json`), never sent back to the browser (the page only sees "saved, ends …abcd"), and never logged. "Remove saved key" deletes it. `ANTHROPIC_API_KEY` / `GEMINI_API_KEY` in `.env` also work.
+- **What the model sees** (`build_facts` in `insights.py`): current readings, 1/3/6/12/24-hour pressure change, temperature and wind trend, rain and lightning, the last 24 hours in 3-hour steps, the model's cloud layers/CAPE/freezing level, the next 48 hours in 3-hour steps, the next 4 days, and active alerts. Numbers are already in the chosen units so the AI never converts.
+- **Models:** Claude Opus 5.5 by default (Sonnet 5.5 and Haiku 5.5 to choose from; low effort, with Anthropic's server-side fallback if a request is declined). Gemini uses `gemini-flash-latest` by default; any Gemini model name can be typed. Gemini is called over plain HTTPS with the key in a header, never in the URL.
+- **How often:** once per station every "Insight refresh" minutes (default 60, 30–360). It refreshes early, but at most every 15 minutes, when the picture changes: the 3-hour pressure tendency band, the wind's compass octant, lightning, rain, a 50%+ rain chance in the next 12 hours, or 25 kt+ gusts (`signature()`). After a failure it retries in 10 minutes and keeps showing the last good text, marked as not refreshed. Added stations only get an insight while someone is viewing them.
+- **Cost:** about 1–2 cents per Opus insight, roughly $5–15 a month at the default; Haiku is well under $1 a month. Billed to the user's own API account.
+- The Settings page shows whether it's working and the last error (for example "Claude rejected the API key").
+
 ### 5.4 Station METAR (Aviation page)
 
 The Aviation page has a **Station METAR** card that writes a METAR from the Tempest readings. A dropdown picks your station or any added station, and a toggle picks **Last 10 min** or **Last 60 min** (both choices are remembered in the browser).
@@ -298,6 +313,7 @@ This sets the starting value for everything above, plus these items, which are *
 | Setting | Why it's only in `.env` |
 |---|---|
 | `TEMPEST_TOKEN` | It's a secret. It must never appear on a web page. |
+| `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` | Optional. Usually typed on the Settings page instead (write-only fields, see [5.7](#57-ai-insight-home-page)). |
 | `TEMPEST_STATION_ID` | Picks the station at startup |
 | `TZ` | Decides where "midnight" falls for daily totals. Changing it mid-history would mix days. |
 | `DB_PATH`, `PORT` | Where files live and which port to use; Docker needs these before the app starts |
@@ -404,6 +420,8 @@ Ideas that fit this project. Agents: add new ones here, and suggest them to Zeke
 | **Go/no-go card** (proposed) | Personal minimums (max crosswind, min ceiling, max density altitude) compared with each airport's METAR and TAF, shown as a green/yellow/red card. | Small–medium |
 | **Wall display / kiosk mode** (proposed) | A `/kiosk` page for a tablet or TV: big text, auto-cycling panels, dims at night. Good for the kitchen. | Medium |
 | **Phone app + push alerts** (proposed) | Install to the phone's home screen (PWA) and get lightning, freeze and wind alerts as notifications. Needs HTTPS (e.g. Tailscale). | Medium |
+| Ask the forecaster | A question box under the AI insight ("Will it rain on the drive home?") answered from the same snapshot. | Small |
+| AI aviation brief | The same AI, on the Aviation page, reading the METARs and TAFs for KF46/KDAL/KDFW plus the station trends: a two-line pilot brief. | Small |
 | Daily morning brief | One-line "what to wear / need an umbrella?" for the day, on the home page, plus an optional notification. | Small |
 | Forecast scorecard | Compares past forecasts with what the station actually recorded, to show how much to trust them. | Medium |
 | Garden & yard | Frost risk, rain this week vs. normal, evapotranspiration, and a "water the lawn?" hint. | Medium |
@@ -418,6 +436,10 @@ Ideas that fit this project. Agents: add new ones here, and suggest them to Zeke
 ## 12. Change log
 
 Newest first. **Add an entry for every push to `main`** (see the rules below).
+
+### 2026-12-06 · AI weather insight
+- New "Forecaster's take" card on the home page: 1–3 sentences from Claude or Gemini on what's changing and what it means for the next 6–72 hours. Keys are entered on the Settings page (write-only, stored in `secrets.json`). See [5.7](#57-ai-insight-home-page).
+- Adds the `anthropic` Python package; the container installs it on its next start.
 
 ### 2026-12-06 · Station picker in the top bar, Wind trace
 - The station dropdown moved from the home page hero to the top bar of Home, Aviation and Compare, and the page links keep the chosen station. Aviation now follows it (surface, wind rose, trends, Station METAR). See [5.5](#55-station-switcher-units-and-map).
@@ -469,7 +491,7 @@ Every agent or person who changes this repo must follow these:
 
 1. **Document anything that matters.** If a change affects what the user sees or does, or something the next agent needs to understand (a new file, setting, endpoint, data source, design decision or behavior), update the matching section of this guide **in the same commit or PR**. For example, code design goes under [2. Code](#2-code). Small fixes that change nothing for the user or the next agent (typos, tweaks, refactors with the same behavior) don't need an entry.
 2. **Log it.** For every documented change, add a change log entry in [section 12](#12-change-log): the date, a short title, and 1 to 3 plain-language bullets.
-3. **Settings belong on the Settings page.** Anything a user might want to change must be editable on the ⚙ Settings page (see [section 6](#6-settings)), not only in `.env`. Secrets are the exception.
+3. **Settings belong on the Settings page.** Anything a user might want to change must be editable on the ⚙ Settings page (see [section 6](#6-settings)), not only in `.env`. Secrets are the exception, except user-owned API keys, which go in write-only `secret` fields (see [5.7](#57-ai-insight-home-page)).
 4. **Keep the idea list going.** When you spot a useful related idea, add it to [11. Future ideas](#11-future-ideas) and suggest it to Zeke.
 5. **Write plainly.** Assume a high school graduate is reading: short sentences, explain jargon the first time, and give steps as numbered lists.
 6. **Keep it short.** Link to files instead of pasting code.

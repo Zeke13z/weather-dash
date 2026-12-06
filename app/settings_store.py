@@ -4,7 +4,10 @@ Values start from environment variables / .env (see config.py). Edits made on
 the Settings page are saved to settings.json next to the history database
 (e.g. /data/settings.json) and win over the environment until reset. The file is
 shared by demo and real mode, so settings made while trying the demo carry over.
-Secrets such as the Tempest token are deliberately NOT editable here.
+The Tempest token is deliberately NOT editable here. The AI keys are the one
+exception: "secret" fields are write-only. They're saved in secrets.json (owner
+read/write only) next to settings.json, and the API never sends them back; the
+page only learns whether a key is saved and its last 4 characters.
 """
 from __future__ import annotations
 
@@ -18,10 +21,11 @@ from pathlib import Path
 from typing import Any
 
 from .config import UNIT_CHOICES, Place, Settings
+from .insights import CLAUDE_MODELS, PROVIDERS
 from .peers import MAX_PEERS, clean_entry
 
 # key, label, group, type, extra
-#   type: text | int | float | bool | cities | airports | stations
+#   type: text | int | float | bool | cities | airports | stations | choice | ident | model | secret
 #   live: True = applies immediately; False = needs a container restart
 FIELDS: list[dict[str, Any]] = [
     {"key": "home_name", "label": "Station name", "group": "Places", "type": "text", "live": True,
@@ -47,6 +51,20 @@ FIELDS: list[dict[str, Any]] = [
                  ["satellite", "Satellite (Esri World Imagery)"], ["topo", "Topographic (OpenTopoMap)"],
                  ["esri-gray", "Esri light gray"], ["esri-dark", "Esri dark gray"]],
      "help": "None of these need an API key. Radar, lightning and alerts are drawn on top of whichever you pick."},
+    {"key": "ai_provider", "label": "AI weather insight", "group": "AI insight", "type": "choice", "live": True,
+     "choices": PROVIDERS,
+     "help": "1 to 3 sentences from an AI meteorologist on what's changing and what it means for the next 6 to 72 hours. Needs an API key below; with both keys, the other one is the backup."},
+    {"key": "anthropic_api_key", "label": "Anthropic (Claude) API key", "group": "AI insight", "type": "secret", "live": True,
+     "help": "From console.anthropic.com > API keys (starts with sk-ant-). A claude.ai subscription can't be used here. Saved on this server only and never shown again."},
+    {"key": "gemini_api_key", "label": "Google Gemini API key", "group": "AI insight", "type": "secret", "live": True,
+     "help": "From aistudio.google.com > Get API key. Saved on this server only and never shown again."},
+    {"key": "ai_claude_model", "label": "Claude model", "group": "AI insight", "type": "choice", "live": True,
+     "choices": CLAUDE_MODELS, "help": "Rough cost at the default hourly refresh: Opus about 1-2 cents per insight ($5-15 a month), Sonnet about half that, Haiku well under $1 a month. Billed to your Anthropic API account."},
+    {"key": "ai_gemini_model", "label": "Gemini model", "group": "AI insight", "type": "model", "live": True,
+     "help": "gemini-flash-latest always points at Google's newest Flash model. Any model name from ai.google.dev/gemini-api/docs/models works."},
+    {"key": "ai_refresh_minutes", "label": "Insight refresh (min)", "group": "AI insight", "type": "int",
+     "min": 30, "max": 360, "live": True,
+     "help": "A new insight at least this often. It also refreshes early (at most every 15 min) when the pressure trend, wind direction, rain, lightning or rain chances change."},
     {"key": "airports", "label": "Airports", "group": "Aviation", "type": "airports", "live": True,
      "help": "ICAO codes for the aviation page, e.g. KDAL."},
     {"key": "metar_ident", "label": "Station METAR identifier", "group": "Aviation", "type": "ident", "live": True,
@@ -133,6 +151,19 @@ def validate(key: str, raw: Any) -> Any:
         if raw not in allowed:
             raise ValueError(f"{f['label']}: pick one of {', '.join(allowed)}")
         return raw
+    if t == "model":
+        v = str(raw or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{1,63}", v):
+            raise ValueError(f"{f['label']}: a model name like gemini-flash-latest")
+        return v
+    if t == "secret":
+        if not isinstance(raw, str):
+            raise ValueError(f"{f['label']}: must be text")
+        v = raw.strip()
+        # Never echo the value in an error: it may be a real key typed in the wrong box.
+        if not (20 <= len(v) <= 300) or not re.fullmatch(r"[A-Za-z0-9_\-.~+/=:]+", v):
+            raise ValueError(f"{f['label']}: that doesn't look like an API key")
+        return v
     if t == "ident":
         v = str(raw or "").strip().upper()
         if not re.fullmatch(r"[A-Z0-9]{4}", v):
@@ -188,14 +219,22 @@ class SettingsStore:
     def __init__(self, settings: Settings, db_path: str):
         self.s = settings
         self.path = Path(db_path).with_name("settings.json")
+        self.secrets_path = self.path.with_name("secrets.json")
         # What the environment / .env said, so "reset" can go back to it.
         self.defaults = {k: copy.deepcopy(getattr(settings, k)) for k in BY_KEY}
         self.overrides: dict[str, Any] = {}
-        try:
-            saved = json.loads(self.path.read_text()) if self.path.is_file() else {}
-        except (OSError, json.JSONDecodeError) as exc:
-            log.warning("Ignoring unreadable %s: %s", self.path, exc)
-            saved = {}
+        saved: dict[str, Any] = {}
+        for path in (self.path, self.secrets_path):
+            try:
+                got = json.loads(path.read_text()) if path.is_file() else {}
+            except (OSError, json.JSONDecodeError) as exc:
+                log.warning("Ignoring unreadable %s: %s", path, type(exc).__name__)
+                got = {}
+            if isinstance(got, dict):
+                # Secrets only count from secrets.json, everything else only from settings.json.
+                want_secret = path == self.secrets_path
+                saved.update({k: v for k, v in got.items()
+                              if k in BY_KEY and (BY_KEY[k]["type"] == "secret") == want_secret})
         for k, v in saved.items():
             if k in BY_KEY:
                 try:
@@ -209,6 +248,12 @@ class SettingsStore:
         out = []
         for f in FIELDS:
             k = f["key"]
+            if f["type"] == "secret":
+                cur = getattr(self.s, k) or ""
+                out.append({**f, "value": "", "default": "", "overridden": k in self.overrides,
+                            "is_set": bool(cur), "hint": cur[-4:] if len(cur) >= 20 else "",
+                            "from_env": bool(self.defaults[k]) and k not in self.overrides})
+                continue
             out.append({**f, "value": _to_json(k, getattr(self.s, k)),
                         "default": _to_json(k, self.defaults[k]), "overridden": k in self.overrides})
         return out
@@ -237,6 +282,15 @@ class SettingsStore:
 
     def _save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        plain = {k: _to_json(k, v) for k, v in self.overrides.items() if BY_KEY[k]["type"] != "secret"}
+        secret = {k: v for k, v in self.overrides.items() if BY_KEY[k]["type"] == "secret"}
         tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({k: _to_json(k, v) for k, v in self.overrides.items()}, indent=2))
+        tmp.write_text(json.dumps(plain, indent=2))
         os.replace(tmp, self.path)  # atomic, so a crash can't leave a half-written file
+        if secret or self.secrets_path.exists():
+            stmp = self.secrets_path.with_suffix(".tmp")
+            fd = os.open(stmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as fh:
+                json.dump(secret, fh)
+            os.chmod(stmp, 0o600)
+            os.replace(stmp, self.secrets_path)
