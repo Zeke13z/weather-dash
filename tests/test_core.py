@@ -238,3 +238,83 @@ def test_peer_feed_and_compare():
     assert abs(peer["rain_today_in"] - 0.039) < 0.001 and 29 < peer["pressure_inhg"] < 30.5
     assert 14 < peer["distance_mi"] < 17 and peer["score"] is not None
     assert cmp["best_ids"] and set(cmp["best_ids"]) <= {1, 230220}
+
+
+def test_launcher_update_and_rollback(monkeypatch, tmp_path):
+    import importlib
+    import json as _json
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "weather.db"))
+    monkeypatch.delenv("AUTO_UPDATE", raising=False)
+    import launcher
+    importlib.reload(launcher)
+    latest = {"sha": "a" * 40, "message": "new", "date": "2026-12-06T00:00:00Z"}
+    calls = []
+
+    def fake_download(commit):
+        calls.append(commit["sha"])
+        d = launcher.CODE / commit["sha"]
+        (d / "app").mkdir(parents=True, exist_ok=True)
+        (d / "app" / "main.py").write_text("")
+        (d / "requirements.txt").write_bytes((launcher.BAKED / "requirements.txt").read_bytes())
+        return d
+
+    monkeypatch.setattr(launcher, "latest_commit", lambda: latest)
+    monkeypatch.setattr(launcher, "download", fake_download)
+    state = lambda: _json.loads(launcher.STATE.read_text())  # noqa: E731
+
+    # First start: downloads the newest version and runs it as "pending".
+    assert launcher.choose() == launcher.CODE / latest["sha"] and state()["pending"] == latest["sha"]
+    # It crashed before being marked good: next start rolls back to the built-in copy and won't retry it.
+    assert launcher.choose() == launcher.BAKED and latest["sha"] in state()["bad"]
+    assert launcher.choose() == launcher.BAKED and len(calls) == 1
+    # The user presses "Install update": force lets it try again.
+    s = state(); s["force"] = latest["sha"]; launcher.STATE.write_text(_json.dumps(s))
+    assert launcher.choose() == launcher.CODE / latest["sha"]
+    # Marked good by the app: later starts run it without downloading again.
+    s = state(); s.update(good=latest["sha"], pending=None); launcher.STATE.write_text(_json.dumps(s))
+    assert launcher.choose() == launcher.CODE / latest["sha"] and len(calls) == 2
+    # Turned off on the Settings page: no GitHub check at all.
+    (tmp_path / "settings.json").write_text(_json.dumps({"update_on_start": False}))
+    monkeypatch.setattr(launcher, "latest_commit", lambda: (_ for _ in ()).throw(AssertionError("checked")))
+    assert launcher.choose() == launcher.CODE / latest["sha"]
+    # No internet: starts what's already here.
+    (tmp_path / "settings.json").write_text("{}")
+    monkeypatch.setattr(launcher, "latest_commit", lambda: (_ for _ in ()).throw(OSError("offline")))
+    assert launcher.choose() == launcher.CODE / latest["sha"]
+
+
+def test_mark_good_later(monkeypatch, tmp_path):
+    import json as _json
+    from app import updates
+    sha = "b" * 40
+    state_file = tmp_path / "state.json"
+    state_file.write_text(_json.dumps({"good": "c" * 40, "pending": sha}))
+    for old in ("c" * 40, "d" * 40, sha):
+        (tmp_path / old).mkdir()
+    monkeypatch.setenv("WEATHER_DASH_STATE", str(state_file))
+    monkeypatch.setattr(updates, "GOOD_AFTER_S", 0)
+    monkeypatch.setattr(updates, "running", lambda: {"sha": sha})
+    asyncio.run(updates.mark_good_later())
+    st = _json.loads(state_file.read_text())
+    assert st["good"] == sha and st["pending"] is None and st["previous"] == "c" * 40
+    assert not (tmp_path / ("d" * 40)).exists() and (tmp_path / ("c" * 40)).exists()
+
+
+def test_clean_exit_is_not_a_crash(monkeypatch, tmp_path):
+    import json as _json
+    from app import updates
+    sha = "e" * 40
+    state_file = tmp_path / "state.json"
+    state_file.write_text(_json.dumps({"good": "c" * 40, "pending": sha, "bad": []}))
+    monkeypatch.setenv("WEATHER_DASH_STATE", str(state_file))
+    monkeypatch.setattr(updates, "running", lambda: {"sha": sha})
+    updates.clean_exit()
+    st = _json.loads(state_file.read_text())
+    assert st["pending"] is None and st["good"] == sha and st["previous"] == "c" * 40
+
+
+def test_update_apply_needs_json():
+    from fastapi.testclient import TestClient
+    from app import main
+    r = TestClient(main.app).post("/api/update/apply")
+    assert r.status_code in (415, 422)

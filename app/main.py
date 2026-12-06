@@ -14,7 +14,7 @@ from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import wx
+from . import updates, wx
 from .config import settings
 from .service import Service
 
@@ -30,7 +30,10 @@ svc = Service(settings)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await svc.start()
+    good = asyncio.create_task(updates.mark_good_later())
     yield
+    good.cancel()
+    updates.clean_exit()  # a planned restart, not a crash
     await svc.stop()
 
 
@@ -41,7 +44,7 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")
 @app.middleware("http")
 async def no_cache_html(request: Request, call_next):
     resp = await call_next(request)
-    if request.url.path.startswith("/api/") or request.url.path in ("/", "/aviation", "/settings"):
+    if request.url.path.startswith("/api/") or request.url.path in ("/", "/aviation", "/compare", "/settings"):
         resp.headers["Cache-Control"] = "no-store"
     return resp
 
@@ -79,12 +82,16 @@ async def get_settings():
     }
 
 
-@app.put("/api/settings")
-async def put_settings(request: Request, changes: dict = Body(...)):
+def _check_password(request: Request) -> None:
     if settings.settings_password:
         given = request.headers.get("X-Settings-Password", "")
         if not hmac.compare_digest(given.encode(), settings.settings_password.encode()):
             raise HTTPException(status_code=401, detail="Wrong settings password")
+
+
+@app.put("/api/settings")
+async def put_settings(request: Request, changes: dict = Body(...)):
+    _check_password(request)
     try:
         changed, restart = svc.settings_store.update(changes)
     except ValueError as exc:
@@ -122,6 +129,38 @@ async def tempest_station(q: str = Query(..., min_length=1, max_length=200)):
 @app.get("/api/compare")
 async def compare():
     return svc.compare()
+
+
+@app.get("/api/update")
+async def update_info():
+    return updates.running()
+
+
+@app.post("/api/update/check")
+async def update_check():
+    try:
+        return await updates.check(svc.client)
+    except Exception as exc:  # noqa: BLE001
+        logging.getLogger("updates").warning("Update check failed: %s", exc)
+        raise HTTPException(status_code=502, detail="Couldn't reach GitHub to check for updates") from None
+
+
+@app.post("/api/update/apply")
+async def update_apply(request: Request, body: dict = Body(...)):
+    """Restart the container so the launcher installs the newest version.
+    The JSON body is required so another web page can't trigger it with a plain form/no-cors post."""
+    if not request.headers.get("content-type", "").startswith("application/json"):
+        raise HTTPException(status_code=415, detail="Send JSON")
+    _check_password(request)
+    info = updates.running()
+    if not (info["managed"] and info["in_docker"]):
+        raise HTTPException(status_code=400, detail="This copy isn't running in the self-updating container. "
+                                                    "Update it with ./update.sh instead.")
+    sha = body.get("sha") if isinstance(body, dict) else None
+    if isinstance(sha, str) and len(sha) == 40 and all(ch in "0123456789abcdef" for ch in sha):
+        updates.allow_retry(sha)
+    updates.restart_soon()
+    return {"restarting": True}
 
 
 @app.get("/api/status")
