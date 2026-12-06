@@ -206,6 +206,13 @@ class InsightError(Exception):
     pass
 
 
+def _model_error(msg: str) -> InsightError:
+    """An error about one model only (not offered, or not for this key): roll-down may try another."""
+    err = InsightError(msg)
+    err.model_specific = True
+    return err
+
+
 class QuotaError(InsightError):
     """The provider said a quota or spend limit is used up; `until` is when to try it again."""
     def __init__(self, msg: str, until: float, per_model: bool = False):
@@ -534,7 +541,7 @@ async def ask_claude(key: str, model: str, facts: dict, system: str = SYSTEM) ->
     except anthropic.AuthenticationError:
         raise InsightError("Claude rejected the API key") from None
     except anthropic.PermissionDeniedError:
-        raise InsightError("this Claude API key can't use that model") from None
+        raise _model_error(f"this Claude API key can't use {model}") from None
     except anthropic.RateLimitError as exc:
         # A spend cap or empty credit balance: pause a few hours, then try again (topping up
         # or changing the key in Settings lifts the pause right away). Otherwise a short pause.
@@ -542,7 +549,7 @@ async def ask_claude(key: str, model: str, facts: dict, system: str = SYSTEM) ->
             raise QuotaError("Claude spend limit or credit balance reached", time.time() + SPEND_PAUSE_S) from None
         raise QuotaError("Claude rate limit reached", time.time() + _retry_after(exc, 120), per_model=True) from None
     except anthropic.NotFoundError:
-        raise InsightError(f"Claude doesn't offer the model '{model}' anymore; pick another in Settings") from None
+        raise _model_error(f"Claude doesn't offer the model '{model}' anymore; pick another in Settings") from None
     except anthropic.APIStatusError as exc:
         if _claude_billing_problem(exc):  # "credit balance is too low" comes back as a 400
             raise QuotaError("Claude credit balance is too low", time.time() + SPEND_PAUSE_S) from None
@@ -589,7 +596,7 @@ async def ask_gemini(client: httpx.AsyncClient, key: str, model: str, facts: dic
             raise InsightError("Gemini rejected the API key")
         raise InsightError(f"Gemini said: {msg[:160] or 'bad request'}")
     if r.status_code == 404:
-        raise InsightError(f"Gemini doesn't offer the model '{model}' anymore; pick another in Settings")
+        raise _model_error(f"Gemini doesn't offer the model '{model}' anymore; pick another in Settings")
     if r.status_code == 429:
         try:
             body = r.json()
@@ -711,6 +718,7 @@ def replacement(model: str, offered: list[str]) -> Optional[str]:
 _CLAUDE_RANK = {"fable": 0, "opus": 1, "sonnet": 2, "haiku": 3}
 _GEMINI_RANK = {"pro": 0, "flash": 1, "flash-lite": 2}  # others (e.g. Gemini 4 Argon) count as top tier
 MAX_CHAIN = 5  # most models tried for one insight
+_GEMINI_BARE = re.compile(r"^gemini-\d+(\.\d+)?-(pro|flash|flash-lite|[a-z]+)$")
 
 
 def _family(model: str) -> Optional[str]:
@@ -727,14 +735,14 @@ def rolldown_chain(provider: str, chosen: str, offered: list[str]) -> list[str]:
     """The chosen model, then the next lower models to fall back on when it hits a rate limit or
     quota: never a more capable (pricier) one, no previews, no "-latest" aliases, best first."""
     if provider == "gemini":
-        cands = sorted((m for m in offered if m.startswith("gemini") and not m.endswith("-latest")
-                        and "preview" not in m and "exp" not in m), key=_gemini_order)
-        if chosen in cands:
-            tail = cands[cands.index(chosen) + 1:]
-        else:  # an alias such as gemini-flash-latest: start from the best model of its family
-            fam = _family(chosen)
-            start = next((i for i, m in enumerate(cands) if fam and _family(m) == fam), None)
-            tail = cands[start:] if start is not None else []
+        # Only plain stable ids (gemini-3.8-flash, gemini-4-argon): dated snapshots (-001), previews,
+        # "-latest" aliases and variants share a model's quota or have tiny limits of their own.
+        cands = sorted(dict.fromkeys(m for m in offered if _GEMINI_BARE.match(m)), key=_gemini_order)
+        tier = _GEMINI_RANK.get(_family(chosen) or "", 0)
+        # Never a pricier tier (an older Pro after a newer Flash), never a newer model than the chosen one.
+        start = cands.index(chosen) + 1 if chosen in cands else 0
+        tail = [m for m in cands[start:] if _GEMINI_RANK.get(_family(m) or "", 0) >= tier
+                and (chosen in cands or _family(m) in (_family(chosen), "flash-lite"))]
     else:
         best: dict[str, str] = {}
         for m in offered:  # the list is newest first: keep the newest of each family
@@ -813,7 +821,11 @@ class Usage:
             self._save()
 
     def block_model(self, prov: str, model: str, until: float, why: str) -> None:
-        self.data.setdefault(prov, {}).setdefault("models", {})[model] = {"until": until, "why": why}
+        models = self.data.setdefault(prov, {}).setdefault("models", {})
+        now = time.time()
+        for k in [k for k, v in models.items() if (v.get("until") or 0) <= now]:
+            del models[k]  # drop pauses that have ended
+        models[model] = {"until": until, "why": why}
         self._save()
 
     def unblock_models(self, prov: str) -> None:
@@ -1079,6 +1091,8 @@ class Insights:
                     self.usage.record_cost(prov, exc.cost)
                 note(str(exc))
                 log.warning("AI insight for %s via %s failed: %s", key, prov, exc)
+                if getattr(exc, "model_specific", False):
+                    continue  # this key can't use that model: try the next one down
                 return None
             except Exception as exc:  # noqa: BLE001 - never let one provider's bug kill the loop
                 note("unexpected error")

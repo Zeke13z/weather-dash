@@ -235,7 +235,8 @@ async def ai_usage():
     """AI insights used today / this month per provider, the limits, and any pause (quota used up)."""
     return {**svc.insights.usage.summary(),
             "limits": {"gemini_daily": settings.ai_gemini_daily_max, "claude_daily": settings.ai_claude_daily_max,
-                       "claude_monthly_usd": settings.ai_claude_monthly_usd}}
+                       "claude_monthly_usd": settings.ai_claude_monthly_usd},
+            "rolldown": settings.ai_model_rolldown}
 
 
 @app.get("/api/wind-trace")

@@ -65,7 +65,7 @@ UNIT_CHOICES = {
     "map_base": ["auto", "osm", "satellite", "topo", "esri-gray", "esri-dark"],
     "ai_provider": ["claude-first", "gemini-first", "claude", "gemini"],
     "ai_level": ["100", "100-200", "200", "pro"],
-    "ai_limit_preset": ["custom", "gemini-free", "claude-5", "claude-15", "frugal", "none"],
+    "ai_limit_preset": ["custom", "gemini-free", "gemini-paid", "claude-5", "claude-15", "frugal", "none"],
 }
 
 

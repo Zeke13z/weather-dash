@@ -163,7 +163,7 @@ async function showUsage() {
   ];
   for (const p of ["gemini", "claude"]) {
     if (u[p].paused_until) parts.push(`${p === "gemini" ? "Gemini" : "Claude"} paused until ${t(u[p].paused_until)}: ${u[p].paused_why}.`);
-    for (const m of u[p].paused_models || []) parts.push(`${m.model} paused until ${t(m.until)} (rate limit); using the next model down.`);
+    for (const m of u[p].paused_models || []) parts.push(`${m.model} paused until ${t(m.until)} (rate limit)${u.rolldown ? "; the next model down answers meanwhile" : ""}.`);
   }
   row.insertAdjacentHTML("beforeend", `<div id="ai-usage" class="small" style="margin-top:4px">${parts.map(esc).join("<br>")}</div>`);
 }

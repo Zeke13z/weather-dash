@@ -833,3 +833,32 @@ def test_sentence_setting_migrates_from_old_choice(tmp_path):
     s = Settings()
     SettingsStore(s, str(tmp_path / "settings.json"))
     assert s.ai_sentences == 2
+
+
+def test_rolldown_review_cases():
+    from app import insights
+    rc = insights.rolldown_chain
+    offered = ["gemini-3.8-flash", "gemini-3.8-flash-001", "gemini-3.8-flash-002", "gemini-3.8-flash-8b",
+               "gemini-3.8-flash-lite", "gemini-3.6-pro", "gemini-3.6-flash"]
+    # never an older but pricier Pro, no snapshots of the same model
+    assert rc("gemini", "gemini-3.8-flash", offered) == ["gemini-3.8-flash", "gemini-3.8-flash-lite", "gemini-3.6-flash"]
+    assert rc("gemini", "gemini-3.8-flash-lite", offered) == ["gemini-3.8-flash-lite"]
+    assert "gemini-3.6-pro" not in rc("gemini", "gemini-flash-latest", offered)
+    assert rc("gemini", "gemini-4-argon", ["gemini-4-argon"] + offered)[1:3] == ["gemini-3.8-flash", "gemini-3.8-flash-lite"]
+
+
+def test_rolldown_skips_model_the_key_cant_use(tmp_path, monkeypatch):
+    from app import insights
+    svc = _insight_service(str(tmp_path))
+    svc.s.gemini_api_key, svc.s.ai_provider, svc.s.ai_gemini_model = "g" * 30, "gemini", "gemini-4-argon"
+    calls = []
+
+    async def gemini(client, key, model, f, system=None):
+        calls.append(model)
+        if model == "gemini-4-argon":
+            raise insights._model_error("Gemini doesn't offer the model 'gemini-4-argon' anymore")
+        return '{"insight": "Fine."}'
+
+    monkeypatch.setattr(insights, "ask_gemini", gemini)
+    st = asyncio.run(svc.insights.refresh("home"))
+    assert calls == ["gemini-4-argon", "gemini-3.8-flash"] and st["text"] == "Fine."
