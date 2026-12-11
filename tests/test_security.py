@@ -29,6 +29,7 @@ def fresh(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "settings_password", "")
     monkeypatch.setattr(settings, "trust_home_network", True)
     monkeypatch.setattr(settings, "visitor_requests_per_min", 2000)
+    monkeypatch.setattr(security, "_proxy_peers", set())
     return main.auth
 
 
@@ -56,13 +57,17 @@ def test_visitors_cant_reach_owner_endpoints(fresh, method, path):
 def test_home_network_is_the_owner_unless_proxied_or_renamed(fresh):
     assert home().get("/api/settings").status_code == 200
     assert home().get("/api/me").json()["how"] == "home"
-    # A tunnel or reverse proxy on the LAN adds these headers: that's the internet, not home
-    for h in ({"X-Forwarded-For": PUBLIC_IP}, {"CF-Connecting-IP": PUBLIC_IP}, {"Forwarded": "for=1.2.3.4"}):
-        assert home().get("/api/settings", headers=h).status_code == 403
     # DNS rebinding: a public site's name pointed at the server
     assert home().get("/api/settings", headers={"Host": "evil.example.com"}).status_code == 403
     assert home().get("/api/settings", headers={"Host": "tower.local:8765"}).status_code == 200
     assert home().get("/api/settings", headers={"Host": "192.168.1.5:8765"}).status_code == 200
+    # Another website using a home browser is a visitor
+    assert home().get("/api/settings", headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+    # A tunnel or reverse proxy on the LAN adds these headers: that's the internet, not home
+    for h in ({"X-Forwarded-For": PUBLIC_IP}, {"CF-Connecting-IP": PUBLIC_IP}, {"Forwarded": "for=1.2.3.4"}):
+        assert home().get("/api/settings", headers=h).status_code == 403
+    # ...and once an address has acted as a proxy, it never counts as home again
+    assert home().get("/api/settings").status_code == 403
 
 
 def test_trust_off_needs_a_password(fresh, monkeypatch):
@@ -136,11 +141,12 @@ def test_visitors_dont_see_station_numbers_or_errors(fresh, monkeypatch):
     monkeypatch.setattr(main.svc.station, "station_id", 123456)
     monkeypatch.setattr(main.svc.station, "device_id", 654321)
     monkeypatch.setattr(main.svc, "errors", {"metar": "boom"})
+    assert visitor().get("/api/records?station=123456").status_code == 404  # can't probe for it
     st = visitor().get("/api/status").json()
     assert "station_id" not in st["station"] and "device_id" not in st["station"] and "errors" not in st
     assert "123456" not in visitor().get("/api/status").text
     assert home().get("/api/status").json()["station"]["station_id"] == 123456
-    rows = security.scrub_compare({"rows": [{"kind": "home", "id": 123456}], "best_ids": [123456]}, 123456)
+    rows = security.scrub_compare({"rows": [{"kind": "home", "id": 123456}], "best_ids": [123456], "error": "x"}, 123456)
     assert rows == {"rows": [{"kind": "home", "id": "home"}], "best_ids": ["home"]}
 
 
@@ -179,10 +185,38 @@ def test_helpers():
     assert not security.local_host("weather.example.com") and not security.local_host("8.8.8.8")
     t = security.LoginThrottle(per_key=2, total=3)
     t.failed("a"), t.failed("a")
-    assert t.blocked("a") and not t.blocked("b")
+    assert t.blocked("a") and not t.blocked("b") and not t.busy()
     t.failed("b")
-    assert t.blocked("c")  # too many in total
+    assert t.busy() and not t.blocked("c")  # many in total: slowed, never locked out
     s = security.StreamSlots(per_key=1, total=2)
     assert s.take("a") and not s.take("a") and s.take("b") and not s.take("c")
     s.give_back("a")
     assert s.take("c")
+
+
+def test_rate_limit_key_uses_our_proxys_hop():
+    from types import SimpleNamespace
+    from starlette.datastructures import Headers
+
+    def req(ip, **h):
+        return SimpleNamespace(client=SimpleNamespace(host=ip),
+                               headers=Headers({k.replace("_", "-"): v for k, v in h.items()}))
+    # A visitor can't pick their own key by sending a made-up CF-Connecting-IP through nginx
+    r = req("192.168.1.2", x_forwarded_for="1.1.1.1, 9.9.9.9", cf_connecting_ip="5.5.5.5")
+    assert security.client_key(r) == "9.9.9.9"
+    assert security.client_key(req("8.8.8.8", cf_connecting_ip="5.5.5.5")) == "8.8.8.8"
+    assert security.client_key(req("2001:db8::1")) == security.client_key(req("2001:db8::ffff"))
+
+
+def test_odd_cookies_dont_crash(fresh):
+    fresh.set_password("correct horse")
+    for bad in ("²³.abc", "9" * 5000 + ".x", ".", "1.2.3"):
+        assert not fresh.valid_cookie(bad)
+
+
+def test_owner_behind_a_host_rewriting_proxy_can_save(fresh):
+    fresh.set_password("correct horse")
+    v = visitor()
+    h = {"Origin": "https://wx.example.com", "X-Forwarded-Host": "wx.example.com", "Host": "127.0.0.1:8765"}
+    assert v.post("/api/auth/login", json={"password": "correct horse"}, headers=h).status_code == 200
+    assert v.post("/api/auth/logout", json={}, headers={"Sec-Fetch-Site": "same-origin", "Origin": "https://x"}).status_code == 200

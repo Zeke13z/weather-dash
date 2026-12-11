@@ -244,3 +244,7 @@ class Settings:
 
 
 settings = Settings()
+if settings.settings_password and len(settings.settings_password) < 8:
+    import logging as _logging
+    _logging.getLogger("security").warning("SETTINGS_PASSWORD is shorter than 8 characters; "
+                                           "set a longer admin password on the Settings page")

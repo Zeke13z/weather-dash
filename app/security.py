@@ -62,9 +62,19 @@ def peer_ip(request):
     return _ip(request.client.host if request.client else None)
 
 
+# Addresses that have ever sent proxy headers: a proxy or tunnel lives there, so a request
+# from them never counts as "home", even one that arrives without the headers.
+_proxy_peers: set[str] = set()
+
+
 def proxied(request) -> bool:
     h = request.headers
-    return any(name in h for name in PROXY_HEADERS)
+    ip = peer_ip(request)
+    if any(name in h for name in PROXY_HEADERS):
+        if ip is not None and len(_proxy_peers) < 1000:
+            _proxy_peers.add(str(ip))
+        return True
+    return ip is not None and str(ip) in _proxy_peers
 
 
 def local_host(host: str) -> bool:
@@ -88,19 +98,29 @@ def from_home(request) -> bool:
     return is_private(peer_ip(request)) and not proxied(request) and local_host(request.headers.get("host", ""))
 
 
+def _key(ip) -> str:
+    """IPv6 users get a whole /64 each, so they can't dodge limits by changing addresses."""
+    if ip is None:
+        return "unknown"
+    if ip.version == 6:
+        return str(ipaddress.ip_network(f"{ip}/64", strict=False))
+    return str(ip)
+
+
 def client_key(request) -> str:
     """Who to count a request against for rate limits. Behind a proxy or tunnel on the home
-    network, the visitor's own address is in the proxy's header."""
+    network, the visitor's address is the LAST X-Forwarded-For entry: the one our own proxy
+    added. (Other headers such as CF-Connecting-IP can be typed by the visitor when the proxy
+    isn't Cloudflare, so they're only a fallback.)"""
     ip = peer_ip(request)
-    if is_private(ip) and proxied(request):
-        h = request.headers
-        for name in ("cf-connecting-ip", "true-client-ip", "x-real-ip"):
-            if _ip(h.get(name)):
-                return str(_ip(h.get(name)))
-        fwd = [x for x in (h.get("x-forwarded-for") or "").split(",") if _ip(x)]
+    h = request.headers
+    if is_private(ip) and any(name in h for name in PROXY_HEADERS):
+        fwd = [x for x in (h.get("x-forwarded-for") or "").split(",") if x.strip()]
         if fwd:
-            return str(_ip(fwd[-1]))  # the hop our own proxy added
-    return str(ip) if ip else "unknown"
+            return _key(_ip(fwd[-1]))
+        if _ip(h.get("cf-connecting-ip")):
+            return _key(_ip(h.get("cf-connecting-ip")))
+    return _key(ip)
 
 
 def is_https(request) -> bool:
@@ -192,7 +212,7 @@ class Auth:
         if not value or not self.password_set():
             return False
         exp, _, mac = value.partition(".")
-        if not exp.isdigit() or int(exp) < (now or time.time()):
+        if not re.fullmatch(r"[0-9]{1,12}", exp) or int(exp) < (now or time.time()):
             return False
         # Also honour a shorter "stay signed in" set after the cookie was made.
         if int(exp) > (now or time.time()) + int(self.s.admin_session_days) * 86400 + 60:
@@ -225,7 +245,9 @@ def validate_password(password) -> str:
 # ---- limits ---------------------------------------------------------------------------------
 
 class LoginThrottle:
-    """Slows password guessing: 5 wrong tries per address, 30 in all, per 15 minutes."""
+    """Slows password guessing: 5 wrong tries per address per 15 minutes blocks that address.
+    Past 30 wrong tries in all, every try is slowed down (not blocked, so a stranger can't
+    lock the owner out)."""
 
     def __init__(self, per_key: int = 5, total: int = 30, window: float = 900):
         self.per_key, self.total, self.window = per_key, total, window
@@ -238,16 +260,20 @@ class LoginThrottle:
 
     def blocked(self, key: str, now: Optional[float] = None) -> bool:
         now = now or time.time()
-        self._trim(self.all, now)
         q = self.fails.get(key)
         if q is not None:
             self._trim(q, now)
-        return len(self.all) >= self.total or (q is not None and len(q) >= self.per_key)
+        return q is not None and len(q) >= self.per_key
+
+    def busy(self, now: Optional[float] = None) -> bool:
+        """Many wrong tries from many addresses: slow every try down."""
+        self._trim(self.all, now or time.time())
+        return len(self.all) >= self.total
 
     def failed(self, key: str, now: Optional[float] = None) -> None:
         now = now or time.time()
         if len(self.fails) > 5000:
-            self.fails.clear()
+            self.fails = {k: q for k, q in self.fails.items() if q and now - q[-1] < self.window}
         self.fails.setdefault(key, deque()).append(now)
         self.all.append(now)
 
@@ -260,6 +286,7 @@ class VisitorLimiter:
 
     def __init__(self):
         self.buckets: dict[str, tuple[float, float]] = {}
+        self.pruned = time.time()
 
     def allow(self, key: str, per_min: int, now: Optional[float] = None) -> bool:
         now = now or time.time()
@@ -269,8 +296,9 @@ class VisitorLimiter:
         if tokens < 1:
             self.buckets[key] = (tokens, now)
             return False
-        if len(self.buckets) > 10000:  # many addresses: forget the idle ones
-            self.buckets = {k: v for k, v in self.buckets.items() if now - v[1] < 120}
+        if now - self.pruned > 60:  # forget addresses idle long enough to have a full bucket again
+            self.pruned = now
+            self.buckets = {k: v for k, v in self.buckets.items() if now - v[1] < 60}
         self.buckets[key] = (tokens - 1, now)
         return True
 
@@ -314,7 +342,7 @@ def scrub_status(status: dict) -> dict:
 def scrub_compare(data: dict, home_id) -> dict:
     if not isinstance(data, dict):
         return data
-    out = dict(data)
+    out = {k: v for k, v in data.items() if k != "error"}
     rows = []
     for r in data.get("rows") or []:
         if isinstance(r, dict) and r.get("kind") == "home":

@@ -54,13 +54,17 @@ SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 def _cross_site(request: Request) -> "tuple[int, str] | None":
     """Changes must come from this dashboard's own pages, as JSON. That stops other websites
     (open in the same browser) from changing settings or restarting the server."""
-    if not request.headers.get("content-type", "").lower().startswith("application/json"):
+    h = request.headers
+    if not h.get("content-type", "").lower().startswith("application/json"):
         return 415, "Send JSON"
-    if request.headers.get("sec-fetch-site", "same-origin") not in ("same-origin", "none"):
-        return 403, "Changes must come from the dashboard's own pages"
-    origin = request.headers.get("origin")
-    if origin is not None and urlsplit(origin).netloc.lower() != request.headers.get("host", "").lower():
-        return 403, "Changes must come from the dashboard's own pages"
+    site = h.get("sec-fetch-site")
+    if site is not None:  # set by the browser itself; a web page can't fake it
+        return None if site in ("same-origin", "none") else (403, "Changes must come from the dashboard's own pages")
+    origin = h.get("origin")
+    if origin is not None:
+        hosts = {h.get("host", "").lower(), h.get("x-forwarded-host", "").split(",")[0].strip().lower()}
+        if urlsplit(origin).netloc.lower() not in hosts - {""}:
+            return 403, "Changes must come from the dashboard's own pages"
     return None
 
 
@@ -82,6 +86,12 @@ async def guard(request: Request, call_next):
     """Owner or visitor, cross-site checks, visitor rate limit, and safety headers."""
     path = request.url.path
     request.state.admin = auth.is_admin(request)
+    if request.state.admin and path.startswith("/api/") and \
+            request.headers.get("sec-fetch-site") in ("cross-site", "same-site"):
+        request.state.admin = False  # another website using your browser: treat it as a visitor
+    if not request.state.admin and svc.station.station_id is not None and \
+            request.query_params.get("station") == str(svc.station.station_id):
+        return JSONResponse({"detail": "That station isn't in your list"}, status_code=404)  # keep it private
     if path.startswith("/api/") and request.method not in SAFE_METHODS:
         bad = _cross_site(request)
         if bad:
@@ -135,7 +145,9 @@ async def signin_page(request: Request):
 # ---- signing in ---------------------------------------------------------------------------
 
 def _me(request: Request) -> dict:
-    return {"admin": is_admin(request), "how": auth.how(request), "password_set": auth.password_set(),
+    if not is_admin(request):
+        return {"admin": False, "how": None, "password_set": auth.password_set()}
+    return {"admin": True, "how": auth.how(request), "password_set": auth.password_set(),
             "password_source": auth.source(), "trust_home_network": settings.trust_home_network}
 
 
@@ -156,6 +168,8 @@ async def login(request: Request, response: Response, body: dict = Body(...)):
     key = security.client_key(request)
     if login_throttle.blocked(key):
         raise HTTPException(status_code=429, detail="Too many wrong passwords. Wait 15 minutes and try again.")
+    if login_throttle.busy():
+        await asyncio.sleep(3)  # many wrong tries from many places: slow everyone down, block no one
     if not auth.password_set():
         raise HTTPException(status_code=400, detail="No admin password is set yet. Set one on the Settings page "
                                                     "from a device on your home network.")
@@ -174,7 +188,7 @@ async def login(request: Request, response: Response, body: dict = Body(...)):
 async def logout(request: Request, response: Response):
     response.delete_cookie(security.COOKIE, path="/")
     request.state.admin = settings.trust_home_network and security.from_home(request)
-    return {**_me(request), "how": "home" if request.state.admin else None}
+    return {**_me(request), **({"how": "home"} if request.state.admin else {})}
 
 
 @app.post("/api/auth/password", dependencies=ADMIN)

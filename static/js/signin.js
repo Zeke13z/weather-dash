@@ -4,7 +4,7 @@ const $ = (s) => document.querySelector(s);
 fetch("/api/me", { cache: "no-store" }).then((r) => r.json()).then((me) => {
   if (me.admin) location.replace("/settings");
   else if (!me.password_set) {
-    $("#signin-note").textContent = "No admin password is set yet. Open Settings from a device on your home network and set one under Visitors & sign-in.";
+    $("#signin-note").textContent = "No admin password is set yet. At home, open the dashboard by the server's own address (http://<server-ip>:<port>, not through a proxy or a web address), then set one in Settings under Visitors & sign-in.";
     $("#signin").hidden = true;
   }
 }).catch(() => {});

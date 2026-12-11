@@ -382,12 +382,16 @@ What visitors **can't** do (the server refuses it, it isn't just hidden): see or
 
 **The AI and visitors.** A visitor's page view never makes a new AI call. Visitors see the forecaster's take only while it is newer than "Visitors see insights up to (hours old)" (12 by default); after that the card is hidden for them. So with "Only while someone is looking" on, the card stays fresh for visitors only while you (the owner) have a home page open. The owner's **Make a new insight now** button is on the Settings page next to "Show the AI forecaster".
 
-**The admin password.** Set it on the Settings page under **Visitors & sign-in** (8 to 200 characters). Only a salted hash (PBKDF2) is saved, in `auth.json` next to the history database, with the key that signs sign-in cookies. Changing the password signs out every other browser. Five wrong tries from one address (or 30 in all) lock sign-in for 15 minutes. `SETTINGS_PASSWORD` in `.env` still works as a starting password. Forgot it? Remove `auth.json` from the data folder (and, if "Trust my home network" is off, its line in `settings.json`), restart, and set a new one from home.
+**The admin password.** Set it on the Settings page under **Visitors & sign-in** (8 to 200 characters). Only a salted hash (PBKDF2) is saved, in `auth.json` next to the history database, with the key that signs sign-in cookies. Changing the password signs out every other browser. Five wrong tries from one address lock that address out for 15 minutes; past 30 wrong tries in all, every try is slowed down (never blocked, so a stranger can't lock you out). `SETTINGS_PASSWORD` in `.env` still works as a starting password. Forgot it? Remove `auth.json` from the data folder (and, if "Trust my home network" is off, its line in `settings.json`), restart, and set a new one from home.
 
 **How "home network" is decided** (`security.from_home()`): all three must be true:
 1. the request comes from a private address (`192.168.x.x`, `10.x`, `172.16–31.x`, or the server itself);
-2. it has **no** proxy or tunnel headers (`X-Forwarded-For`, `CF-Connecting-IP`, `Forwarded`, `X-Real-IP` and similar). A tunnel like Cloudflare Tunnel runs inside your network, so its requests come from a private address, but it always adds these headers, so its visitors stay visitors;
-3. the address in the browser looks local (an IP address, `localhost`, a one-word name like `tower`, or a name ending in `.local`, `.lan`, `.home.arpa`). This blocks "DNS rebinding", where a website points its own name at your server.
+2. it has **no** proxy or tunnel headers (`X-Forwarded-For`, `CF-Connecting-IP`, `Forwarded`, `X-Real-IP` and similar), and it doesn't come from an address that has **ever** sent them since the app started. A tunnel like Cloudflare Tunnel runs inside your network, so its requests come from a private address, but it always adds these headers, so its visitors stay visitors;
+3. the address in the browser looks local (an IP address, `localhost`, a one-word name like `tower`, or a name ending in `.local`, `.lan`, `.home`, `.home.arpa`, `.internal`, `.localdomain`). This blocks "DNS rebinding", where a website points its own name at your server.
+
+Also, a request that the browser marks as coming from **another website** (`Sec-Fetch-Site: cross-site`) is always treated as a visitor, so a web page you open at home can't use your owner rights.
+
+**If you're at home but the dashboard calls you a visitor,** you're probably reaching it through a reverse proxy (Nginx Proxy Manager, Traefik), a dotted name like `wx.mydomain.com`, or an IPv6 address. Open it by the server's own address, `http://<server-ip>:<port>`, or sign in with the password.
 
 Turning "Trust my home network" off makes everyone, even at home, sign in with the password. You must set a password first.
 
@@ -424,7 +428,8 @@ Safety net: a new version is "pending" until it has run for 60 seconds or shuts 
 
 Nothing in the app opens it to the internet; that's a separate step. What the app expects:
 - **Use a tunnel or reverse proxy that adds HTTPS**, such as Cloudflare Tunnel. Don't forward a router port straight to the app: there's no HTTPS, so the admin password would cross the internet unencrypted.
-- **The proxy must add `X-Forwarded-For`** (or `CF-Connecting-IP`). Cloudflare Tunnel, nginx, Caddy and Traefik do by default. Without it, every visitor would look like they're on your home network. If yours doesn't, turn "Trust my home network" off.
+- **The proxy must add `X-Forwarded-For`.** Cloudflare Tunnel, Caddy, Traefik and Nginx Proxy Manager do by default. **Plain nginx does not**: add `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` and `proxy_set_header X-Forwarded-Proto $scheme;`. Without it, every visitor would look like they're on your home network and get owner rights. Raw TCP tunnels (`ssh -R`, frp, ngrok tcp) and a router port-forward through Docker's bridge network can't add it: with those, turn "Trust my home network" **off**. (The Unraid template uses host networking, so a plain port-forward keeps the visitor's real address, but use a tunnel with HTTPS anyway.)
+- Rate limits count a visitor by the **last** `X-Forwarded-For` entry, the one your own proxy added. IPv6 visitors are counted per /64 block.
 - **Set an admin password first**, then check from a phone on mobile data (not Wi-Fi) that the ⚙ link is gone and `/settings` asks for the password.
 - The sign-in cookie is marked `Secure` when the proxy says the page is HTTPS (`X-Forwarded-Proto: https`).
 - Tailscale addresses (`100.x.x.x`) count as visitors; sign in with the password there.
@@ -441,7 +446,7 @@ History is saved to `/data/weather.db` inside the container, which is the `DATA_
 
 ## 8. Testing
 
-- Run `python -m pytest -q`. The tests cover the formulas, METAR decoding, crosswinds, data shaping, alerts, backfill resume, the rate limiter, UDP filtering, and settings checks/saving/reset.
+- Run `python -m pytest -q`. `tests/test_security.py` covers visitor mode, sign-in, the cross-site and rate limits, and the safety headers. The other tests cover the formulas, METAR decoding, crosswinds, data shaping, alerts, backfill resume, the rate limiter, UDP filtering, and settings checks/saving/reset.
 - To check the pages: run with no token (demo mode), open all three pages (Home, Aviation, Settings), and look at the browser console for errors. `DEMO_WEATHER=storm` shows rain, gusts and lightning.
 - When you add a formula or fix a bug, add a test for it in `tests/test_core.py`.
 
