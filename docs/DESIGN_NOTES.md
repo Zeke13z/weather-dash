@@ -27,7 +27,7 @@ It's written for both people and AI agents. Keep entries short, plain and dated.
 - **Everything editable in the app.** If a user might change it, it goes on the ⚙ Settings page, not only in `.env`. API keys are typed into Settings (write-only fields), never pasted into a chat or a file.
 - **Looks matter.** Dark and light themes that follow the time of day, and an accurate 3D sky. "Stunning but true" beats "pretty but wrong."
 - **Fresh data, polite use.** Refresh as often as the Tempest rate limit allows, staying just under it. History is kept forever (records and trends).
-- **No surprise spending.** The AI is only called while someone is looking at a page. Cheaper models come first; roll-down never moves to a pricier tier.
+- **No surprise spending.** The AI is only called while the owner is looking at a page; visitors never trigger a call and only see an insight under 12 hours old (owner's rule, 2026-12-11). Cheaper models come first; roll-down never moves to a pricier tier.
 - **Privacy, because the repo is public.** No LAN addresses or hostnames, no personal or family names, no tokens or keys, no home station number, and no Claude session or claude.ai links in commits, PRs or comments. Made-up examples: station `123456`, `<server-ip>`.
 - **Plain writing.** Docs are written for a high school reader. Replies and docs lead with the result.
 - **Ideas welcome.** Keep the guide's Future ideas list going and suggest related ideas.
@@ -56,7 +56,7 @@ It's written for both people and AI agents. Keep entries short, plain and dated.
 - **Unraid template, not a command-line container.** The owner wants to manage it from the Unraid Docker page ("3rd Party" containers were rejected). The template is `unraid/weather-dash.xml`; `unraid/install-template.sh` moves an old `.env` setup over.
 - **Self-update on start.** `launcher.py` downloads the newest `main` from GitHub each time the container starts. Deploying = merge to `main`, then restart the container (or Settings > Software version > Install). Rebuilding the image is only needed when `Dockerfile` or `launcher.py` change; GitHub Actions does that on every push to `main`.
 - **No timer for updates.** Updating only on restart was the owner's choice, so nothing changes under them unexpectedly.
-- **No login on the site.** It's for the home network. Don't expose it to the internet without something like Tailscale in front.
+- **Owner vs. visitors (2026-12-11).** The owner wants to share the dashboard with anyone they give the link to, with settings locked or hidden, enforced on the server. Home network = owner (so the family needs no password); everywhere else needs the admin password. Proxy headers always mean "not home", because a tunnel runs inside the LAN. Not on the internet yet: the owner plans a tunnel with HTTPS later (likely Cloudflare Tunnel), so the app assumes a proxy that adds `X-Forwarded-For`.
 
 ## 5. Workflow for agents
 
@@ -68,6 +68,9 @@ It's written for both people and AI agents. Keep entries short, plain and dated.
 6. After merge, the server picks it up on the next container restart.
 
 ## 6. Traps and gotchas
+
+- **Python counts documentation IP ranges (203.0.113.x, 198.51.100.x) as private.** Use a real public address like 8.8.4.4 in tests of visitor behaviour.
+- **uvicorn runs with `--proxy-headers`**, so behind a proxy on the same machine `request.client` is already the visitor's address. `security.from_home()` also refuses any request that has proxy headers, so this can't make a visitor look local.
 
 - **`main`'s history was rewritten on 2026-12-06** to remove session links. A clone from before then won't fast-forward: fetch `main` again and start from it.
 - **The Unraid "Apply" page prints the full `docker run` command, token included.** Never copy that output anywhere.

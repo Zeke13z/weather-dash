@@ -8,6 +8,14 @@ let badInputs = {}; // key -> true while a number box holds an invalid value
 let pendingAdds = []; // airport codes typed but not yet confirmed
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const JSON_HEADERS = { "Content-Type": "application/json" };
+// POST JSON to the dashboard; throws with the server's message on failure.
+async function post(path, data) {
+  const r = await fetch(path, { method: "POST", headers: JSON_HEADERS, body: JSON.stringify(data ?? {}) });
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(typeof body.detail === "string" ? body.detail : `HTTP ${r.status}`);
+  return body;
+}
 
 // Alert thresholds are stored in US units; show them in the units picked under "Units".
 function shown(f, v) {
@@ -147,6 +155,47 @@ function render() {
   wireModelRefresh(document);
   showInsightStatus();
   showUsage();
+  showSignIn();
+}
+
+// ---------- Visitors & sign-in: the admin password, signing out ----------
+async function showSignIn() {
+  const row = $('[data-key="trust_home_network"] .s-label');
+  if (!row) return;
+  let me;
+  try { me = await api("/api/me"); } catch { return; }
+  $("#signin-box")?.remove();
+  const how = me.how === "password" ? "You're signed in with the admin password."
+    : me.how === "home" ? "You're the owner here because you're on your home network." : "";
+  const pw = !me.password_set ? "No admin password yet. Set one to sign in from outside your home network."
+    : me.password_source === "env" ? "The admin password comes from SETTINGS_PASSWORD on the server. Setting one here replaces it."
+    : "An admin password is set.";
+  row.insertAdjacentHTML("beforeend", `<div id="signin-box" class="small" style="margin-top:8px">
+    <div>${esc(how)} ${esc(pw)}</div>
+    <div class="signin-row">
+      <input class="in" type="password" id="new-pw" placeholder="${me.password_set ? "New admin password" : "Admin password"}" autocomplete="new-password" minlength="8" maxlength="200">
+      <input class="in" type="password" id="new-pw2" placeholder="Type it again" autocomplete="new-password" maxlength="200">
+      <button type="button" class="btn small" id="pw-save">${me.password_set ? "Change password" : "Set password"}</button>
+      ${me.password_source === "settings" ? `<button type="button" class="link" id="pw-remove">Remove password</button>` : ""}
+      ${me.how === "password" ? `<button type="button" class="link" id="sign-out">Sign out</button>` : ""}
+    </div>
+    <div class="faint">At least 8 characters. Changing it signs out every other browser. Visitors sign in at <code>/signin</code>.</div></div>`);
+  $("#pw-save").addEventListener("click", async () => {
+    const a = $("#new-pw").value, b = $("#new-pw2").value;
+    if (a.length < 8) { toast("Use at least 8 characters", true); return; }
+    if (a !== b) { toast("The two passwords don't match", true); return; }
+    try { await post("/api/auth/password", { password: a }); toast("Admin password saved."); showSignIn(); }
+    catch (e) { toast(e.message, true); }
+  });
+  $("#pw-remove")?.addEventListener("click", async () => {
+    if (!confirm("Remove the admin password? Then only your home network can open Settings.")) return;
+    try { await post("/api/auth/password", { password: null }); toast("Admin password removed."); showSignIn(); }
+    catch (e) { toast(e.message, true); }
+  });
+  $("#sign-out")?.addEventListener("click", async () => {
+    try { const r = await post("/api/auth/logout", {}); location.href = r.admin ? "/settings" : "/"; }
+    catch (e) { toast(e.message, true); }
+  });
 }
 
 // Under "Limits preset": what's been used today and this month, and any pause.
@@ -199,7 +248,15 @@ async function showInsightStatus() {
     : st.status === "pending" ? "Ready. The first insight is made when a home page is opened."
     : st.error && !st.stale ? `Last try failed: ${st.error}`
     : `Working. Last insight ${new Date(st.ts * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} from ${st.model || st.provider}${st.stale ? ` (latest refresh failed: ${st.error})` : ""}.`;
-  if (msg) row.insertAdjacentHTML("beforeend", `<div id="ai-status" class="small" style="margin-top:4px">${esc(msg)}</div>`);
+  const canAsk = !["off", "no-key"].includes(st.status) && !st.busy;
+  row.insertAdjacentHTML("beforeend", `<div id="ai-status" class="small" style="margin-top:4px">${esc(msg)}
+    ${canAsk ? ` <button type="button" class="link" id="ai-now">Make a new insight now</button>` : ""}</div>`);
+  $("#ai-now")?.addEventListener("click", async (e) => {
+    e.target.disabled = true;
+    try { await post("/api/insight/refresh", { station: "home" }); toast("Asking the AI for a new insight…"); }
+    catch (err) { toast(err.message, true); }
+    showInsightStatus();
+  });
   // Still working (e.g. just after saving a key): check again shortly, so the line shows the real result.
   if (st.busy) { clearTimeout(aiPoll); aiPoll = setTimeout(showInsightStatus, 5000); }
 }
@@ -341,9 +398,7 @@ async function save() {
   const btn = $("#save");
   btn.disabled = true;
   try {
-    const headers = { "Content-Type": "application/json" };
-    if (!$("#pw").hidden) headers["X-Settings-Password"] = $("#pw").value;
-    const r = await fetch("/api/settings", { method: "PUT", headers, body: JSON.stringify(draft) });
+    const r = await fetch("/api/settings", { method: "PUT", headers: JSON_HEADERS, body: JSON.stringify(draft) });
     const body = await r.json().catch(() => ({}));
     if (!r.ok) {
       const d = body.detail;
@@ -375,7 +430,6 @@ function toast(msg, bad = false) {
 function renderInfo(s) {
   const i = s.info;
   $("#brand-name").textContent = i.station?.name || "Weather";
-  $("#pw").hidden = !s.password_required;
   $("#info").innerHTML = `
     <div class="kv">
       <div><span>Tempest token</span><b>${i.token_set ? "Set ✓" : "Not set (demo mode)"}</b></div>
@@ -409,7 +463,7 @@ async function checkUpdates() {
   const out = $("#upd-result");
   out.innerHTML = `<div class="faint small">Asking GitHub…</div>`;
   try {
-    const r = await fetch("/api/update/check", { method: "POST" });
+    const r = await fetch("/api/update/check", { method: "POST", headers: JSON_HEADERS, body: "{}" });
     const body = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(body.detail || `HTTP ${r.status}`);
     if (!body.update_available) { out.innerHTML = `<div class="small good-text">You're up to date.</div>`; return; }
@@ -426,14 +480,9 @@ async function checkUpdates() {
 
 async function applyUpdate(sha, label) {
   const out = $("#upd-result");
-  const headers = { "Content-Type": "application/json" };
-  if (!$("#pw").hidden) headers["X-Settings-Password"] = $("#pw").value;
   try {
-    const r = await fetch("/api/update/apply", { method: "POST", headers, body: JSON.stringify(sha ? { sha } : {}) });
-    const body = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(r.status === 401 ? "Enter the settings password in the bar at the bottom first" : body.detail || `HTTP ${r.status}`);
+    await post("/api/update/apply", sha ? { sha } : {});
   } catch (e) {
-    if (r401(e)) $("#savebar").hidden = false;
     out.innerHTML = `<div class="small warn-text">${esc(e.message)}</div>`;
     return;
   }
@@ -453,7 +502,6 @@ async function applyUpdate(sha, label) {
   }
   location.reload();
 }
-const r401 = (e) => /password/i.test(e.message);
 
 async function loadInfo() { renderInfo(await api("/api/settings")); }
 

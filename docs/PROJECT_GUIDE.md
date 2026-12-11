@@ -25,6 +25,8 @@ This is the master lookup file for anyone, human or AI, who works on this projec
 | Set up or change the AI weather insight (Claude / Gemini keys) | [5.7 AI insight](#57-ai-insight-home-page) |
 | Understand the Station METAR on the Aviation page | [5.4 Station METAR](#54-station-metar-aviation-page) |
 | Change a setting (cities, airports, alerts) | [6. Settings](#6-settings): use the ⚙ Settings page |
+| Share the dashboard with visitors, sign in as the owner, or understand the security rules | [6.1 Visitors and sign-in](#61-visitors-and-sign-in) |
+| Put it on the internet (tunnel, domain, HTTPS) | [7.1 Before putting it on the internet](#71-before-putting-it-on-the-internet) |
 | Run or deploy it | [7. Running and deploying](#7-running-and-deploying) |
 | Test a change | [8. Testing](#8-testing) |
 | Do a common task step by step | [9. How-to recipes](#9-how-to-recipes) |
@@ -106,7 +108,8 @@ Open-Meteo, AWC, NWS ─┘        │
 | `insights.py` | The AI weather insight: builds a compact snapshot of the station's trends and forecast (in the chosen units), asks Claude or Gemini (rolling down to a lower model on rate limits), falls back to the other one, and caches the answer. | Changing the prompt, the providers or how often it refreshes |
 | `mock.py` | Demo mode: a fake station, forecast and METARs, used when there's no token. | Improving the demo |
 | `../launcher.py` | **Not in `app/`.** The container's start command: downloads the newest code from GitHub and rolls back a version that crashes. Baked into the image, standard library only. | Changing how updates are fetched (needs `./update.sh` to take effect) |
-| `main.py` | The web server: page routes, the JSON API, and the live stream. | Adding an API endpoint |
+| `security.py` | Who is asking: the owner (home network or admin password) or a visitor. The admin password hash and sign-in cookies (`auth.json`), the password-guess and visitor rate limits, what visitors may see, and the Content Security Policy. | Changing sign-in or what visitors see |
+| `main.py` | The web server: page routes, the JSON API, the live stream, and `guard()`, which checks every request (owner or visitor, cross-site changes, rate limit, safety headers). | Adding an API endpoint (mark owner-only ones with `dependencies=ADMIN`) |
 
 Important functions in `service.py`:
 - `start()` starts everything. `_tempest_boot()` finds the station, retrying until it can, then starts the feeds.
@@ -118,7 +121,7 @@ Important functions in `service.py`:
 - `peers_changed()` fills in names and locations for added stations, then restarts their live feed. `handle_peer_message()` stores their readings. `compare()` builds the Compare page.
 - `station_metar()` gathers the readings for the Station METAR (home: the history database; added stations: the last 3.5 hours kept in memory from their live feed) and calls `stationmetar.build()`.
 
-API endpoints (all in `main.py`; all return JSON):
+API endpoints (all in `main.py`; all return JSON). **Owner only** means a visitor gets `403`; see [6.1](#61-visitors-and-sign-in).
 
 | Endpoint | Returns |
 |---|---|
@@ -133,17 +136,21 @@ API endpoints (all in `main.py`; all return JSON):
 | `/api/windrose?hours=N` | Wind rose percentages |
 | `/api/strikes?hours=N` | Recent lightning strikes |
 | `/api/airports`, `/api/places`, `/api/sounding`, `/api/alerts`, `/api/status` | What the names say |
-| `/api/settings` | `GET`: every editable setting with its value and default. `PUT`: save changes (sending `null` resets one to its default). |
-| `/api/geocode?q=` | City search for the Settings page (Open-Meteo geocoding) |
-| `/api/tempest-station?q=` | Looks up a public Tempest station by number or tempestwx.com link (1 REST call) |
-| `/api/update` | The running version (commit, message, date) |
-| `/api/update/check` | `POST`: newest commit on GitHub and the list of changes since the running one |
-| `/api/update/apply` | `POST`: restart so the launcher installs the newest version (needs the settings password if one is set) |
-| `/api/compare` | Your station and each added station, with comfort scores |
+| `/api/me` | Is this browser the owner (`admin`, and `how`: `home` or `password`) or a visitor; is an admin password set |
+| `/api/auth/login`, `/api/auth/logout` | `POST`: sign in with `{"password": ...}` (sets the sign-in cookie; 5 wrong tries per 15 min, then `429`) / sign out |
+| `/api/auth/password` | **Owner only.** `POST {"password": "..."}` sets or changes the admin password; `{"password": null}` removes the saved one |
+| `/api/settings` | **Owner only.** `GET`: every editable setting with its value and default. `PUT`: save changes (sending `null` resets one to its default). |
+| `/api/geocode?q=` | **Owner only.** City search for the Settings page (Open-Meteo geocoding) |
+| `/api/tempest-station?q=` | **Owner only.** Looks up a public Tempest station by number or tempestwx.com link (1 REST call) |
+| `/api/update` | **Owner only.** The running version (commit, message, date) |
+| `/api/update/check` | **Owner only.** `POST`: newest commit on GitHub and the list of changes since the running one |
+| `/api/update/apply` | **Owner only.** `POST`: restart so the launcher installs the newest version |
+| `/api/compare` | Your station and each added station, with comfort scores (visitors see `home` instead of your station number) |
 | `/api/station-metar?station=home&window=10` | A METAR-style report built from a station's own readings. `station` is `home` or an added station's number; `window` is 10 or 60 minutes. |
-| `/api/ai-models?refresh=false` | Claude and Gemini models the saved keys can use, live from each provider (cached a day; `refresh=true` re-checks) |
-| `/api/ai-usage` | AI insights used today and this month per provider, Claude's estimated cost, the limits, and any pause |
-| `/api/insight?station=home` | The AI insight for a station: `status` (`ok`, `pending`, `no-key`, `off`, `error`), `text`, `provider`, `model`, `ts`, `stale`, `error`. Starts a background refresh when one is due. |
+| `/api/ai-models?refresh=false` | **Owner only.** Claude and Gemini models the saved keys can use, live from each provider (cached a day; `refresh=true` re-checks) |
+| `/api/ai-usage` | **Owner only.** AI insights used today and this month per provider, Claude's estimated cost, the limits, and any pause |
+| `/api/insight?station=home` | The AI insight for a station: `status` (`ok`, `pending`, `no-key`, `off`, `error`), `text`, `provider`, `model`, `ts`, `stale`, `error`. Starts a background refresh when one is due, but only for the owner. Visitors get only `status: ok` insights newer than "Visitors see insights up to (hours old)", without errors or limits, else `status: off`. |
+| `/api/insight/refresh` | **Owner only.** `POST {"station": "home"}`: the "Make a new insight now" button. Skips the schedule, not the limits; once a minute at most. |
 | `/api/stream` | The live push stream. Event names: `current`, `wind`, `strike`, `precip_start`, `forecast`, `alerts`, `places`, `airports`, `compare`, `station` (an added station got a new reading), `display` (units or map changed: open pages reload), `insight` (a new AI insight; `station` is `*` after a settings change) |
 | `/healthz` | Docker health check |
 
@@ -152,6 +159,7 @@ API endpoints (all in `main.py`; all return JSON):
 | File | What it does |
 |---|---|
 | `index.html`, `aviation.html`, `compare.html`, `settings.html` | The four pages: layout only |
+| `signin.html`, `js/signin.js` | The owner sign-in page. Visitors who open `/settings` get this page instead. |
 | `css/app.css` | All styling. Colors are CSS variables at the top, light first, then `[data-theme="dark"]` |
 | `js/common.js` | Shared helpers: fetching, number formatting, the live stream, theme switching, sun and moon position, the alert banner |
 | `js/home.js` | Fills in the home page |
@@ -168,6 +176,8 @@ API endpoints (all in `main.py`; all return JSON):
 
 - Python: keep formulas in `wx.py`, network calls in `tempest.py`/`external.py`, and SQL in `db.py`. Store **SI units** (metric) in the database and convert to US units only when sending to the browser.
 - JavaScript: plain ES modules, with no frameworks and no build step. Any text from outside sources must go through `esc()` (from `common.js`) or `textContent` before it's put on the page. This prevents code injection.
+- **No inline event handlers** (`onclick="..."`) and no new inline `<script>` blocks without a reason: the Content Security Policy only allows the inline scripts that are in the HTML files when the server starts (their hashes are worked out at startup, so editing them is fine).
+- Any `POST`/`PUT` from a page must send JSON (`Content-Type: application/json`); the server refuses anything else.
 - Never log or display the Tempest token. Errors that might contain it go through a `.replace(token, "***")`.
 
 ---
@@ -340,7 +350,7 @@ It covers the station name, other places (with a city search), airports, magneti
 - Changes apply right away. A new refresh rate counts from the last refresh. Items tagged **restart** take effect the next time the container starts.
 - Edits are saved to `settings.json` next to the history database (on Unraid: `/mnt/user/appdata/weather-dash/settings.json`). They survive restarts and updates, and demo mode and real mode share them.
 - **A saved edit keeps winning over `.env`.** If you later change the same item in `.env`, nothing happens until you click "Reset to default" on the Settings page. Reset goes back to the `.env` value.
-- Optional: set `SETTINGS_PASSWORD` in `.env` to require a password before changes are **saved**. Anyone on the home network can still view the page.
+- Only the **owner** can open the Settings page. See [6.1](#61-visitors-and-sign-in).
 
 **2. The `.env` file (or the Unraid template): for secrets and startup-only items.**
 This sets the starting value for everything above, plus these items, which are **not** on the Settings page on purpose:
@@ -352,12 +362,44 @@ This sets the starting value for everything above, plus these items, which are *
 | `TEMPEST_STATION_ID` | Picks the station at startup |
 | `TZ` | Decides where "midnight" falls for daily totals. Changing it mid-history would mix days. |
 | `DB_PATH`, `PORT` | Where files live and which port to use; Docker needs these before the app starts |
-| `SETTINGS_PASSWORD` | Protects saving on the Settings page |
+| `SETTINGS_PASSWORD` | Optional starting admin password. A password set on the Settings page replaces it. |
 | `DEMO_MODE`, `DEMO_WEATHER` | Testing only |
 
 The full list with comments is in `.env.example`. The real token is also stored as a GitHub Actions secret named `Tempest_token`, but the home server can't read that, so it needs its own copy in `.env`.
 
 **Rule:** any new setting a user might want to change must be added to `FIELDS` in `app/settings_store.py` so it shows on the Settings page (see the how-to below).
+
+### 6.1 Visitors and sign-in
+
+The dashboard can be shared with anyone who has the link. There are two kinds of people:
+
+- **The owner.** Can open ⚙ Settings, change anything, install updates, and ask the AI for a new insight. You are the owner when **either**
+  - you're on the **home network** and "Trust my home network" is on (the default), **or**
+  - you **signed in** with the admin password at `/signin`. The browser then stays signed in for "Stay signed in (days)" (30 by default).
+- **Visitors** (everyone else). They see Home, Aviation and Compare, read-only. The ⚙ link is hidden, and `/settings` shows the sign-in page.
+
+What visitors **can't** do (the server refuses it, it isn't just hidden): see or change settings, check or install updates, search cities or stations, see AI usage or model lists, make a new AI insight, or see your station and device numbers or the server's error messages.
+
+**The AI and visitors.** A visitor's page view never makes a new AI call. Visitors see the forecaster's take only while it is newer than "Visitors see insights up to (hours old)" (12 by default); after that the card is hidden for them. So with "Only while someone is looking" on, the card stays fresh for visitors only while you (the owner) have a home page open. The owner's **Make a new insight now** button is on the Settings page next to "Show the AI forecaster".
+
+**The admin password.** Set it on the Settings page under **Visitors & sign-in** (8 to 200 characters). Only a salted hash (PBKDF2) is saved, in `auth.json` next to the history database, with the key that signs sign-in cookies. Changing the password signs out every other browser. Five wrong tries from one address lock that address out for 15 minutes; past 30 wrong tries in all, every try is slowed down (never blocked, so a stranger can't lock you out). `SETTINGS_PASSWORD` in `.env` still works as a starting password. Forgot it? Remove `auth.json` from the data folder (and, if "Trust my home network" is off, its line in `settings.json`), restart, and set a new one from home.
+
+**How "home network" is decided** (`security.from_home()`): all three must be true:
+1. the request comes from a private address (`192.168.x.x`, `10.x`, `172.16–31.x`, or the server itself);
+2. it has **no** proxy or tunnel headers (`X-Forwarded-For`, `CF-Connecting-IP`, `Forwarded`, `X-Real-IP` and similar), and it doesn't come from an address that has **ever** sent them since the app started. A tunnel like Cloudflare Tunnel runs inside your network, so its requests come from a private address, but it always adds these headers, so its visitors stay visitors;
+3. the address in the browser looks local (an IP address, `localhost`, a one-word name like `tower`, or a name ending in `.local`, `.lan`, `.home`, `.home.arpa`, `.internal`, `.localdomain`). This blocks "DNS rebinding", where a website points its own name at your server.
+
+Also, a request that the browser marks as coming from **another website** (`Sec-Fetch-Site: cross-site`) is always treated as a visitor, so a web page you open at home can't use your owner rights.
+
+**If you're at home but the dashboard calls you a visitor,** you're probably reaching it through a reverse proxy (Nginx Proxy Manager, Traefik), a dotted name like `wx.mydomain.com`, or an IPv6 address. Open it by the server's own address, `http://<server-ip>:<port>`, or sign in with the password.
+
+Turning "Trust my home network" off makes everyone, even at home, sign in with the password. You must set a password first.
+
+**Other protections** (all in `guard()` in `main.py`):
+- Every change (`POST`/`PUT` to `/api/...`) must be JSON from the dashboard's own pages: other websites open in the same browser can't change settings or restart the server.
+- Visitors get at most "Visitor request limit (per minute)" API requests per address (240 by default) and 4 live-update connections per address (100 in all).
+- Every page has safety headers: a Content Security Policy (only our own scripts run), no framing by other sites, no content sniffing.
+- The automatic API docs (`/docs`, `/openapi.json`) are turned off.
 
 ---
 
@@ -382,6 +424,16 @@ Safety net: a new version is "pending" until it has run for 60 seconds or shuts 
 
 **When the image itself must change:** only when `Dockerfile`, `launcher.py` or the base image change, because those are baked into the image. With the template, GitHub rebuilds the image and the Docker page shows **update ready**: click it. (With the old command-line setup, run `./update.sh`.) Changed Python packages (`requirements.txt`) are installed by the launcher at start (and put back on a rollback). The launcher only accepts versions that contain `app/updates.py`, so it can never update itself into a copy that can't update. The container needs a restart policy (`--restart unless-stopped`; `update.sh`, Compose and the Unraid template all set it) or the update button leaves it stopped. `./update.sh` = `git pull` + rebuild + recreate: `cd /mnt/user/appdata/weather-dash-src && ./update.sh`.
 
+### 7.1 Before putting it on the internet
+
+Nothing in the app opens it to the internet; that's a separate step. What the app expects:
+- **Use a tunnel or reverse proxy that adds HTTPS**, such as Cloudflare Tunnel. Don't forward a router port straight to the app: there's no HTTPS, so the admin password would cross the internet unencrypted.
+- **The proxy must add `X-Forwarded-For`.** Cloudflare Tunnel, Caddy, Traefik and Nginx Proxy Manager do by default. **Plain nginx does not**: add `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` and `proxy_set_header X-Forwarded-Proto $scheme;`. Without it, every visitor would look like they're on your home network and get owner rights. Raw TCP tunnels (`ssh -R`, frp, ngrok tcp) and a router port-forward through Docker's bridge network can't add it: with those, turn "Trust my home network" **off**. (The Unraid template uses host networking, so a plain port-forward keeps the visitor's real address, but use a tunnel with HTTPS anyway.)
+- Rate limits count a visitor by the **last** `X-Forwarded-For` entry, the one your own proxy added. IPv6 visitors are counted per /64 block.
+- **Set an admin password first**, then check from a phone on mobile data (not Wi-Fi) that the ⚙ link is gone and `/settings` asks for the password.
+- The sign-in cookie is marked `Secure` when the proxy says the page is HTTPS (`X-Forwarded-Proto: https`).
+- Tailscale addresses (`100.x.x.x`) count as visitors; sign in with the password there.
+
 **With Docker Compose** (if installed): `docker compose up -d --build` does the same thing using `docker-compose.yml`.
 
 **Other options:**
@@ -394,7 +446,7 @@ History is saved to `/data/weather.db` inside the container, which is the `DATA_
 
 ## 8. Testing
 
-- Run `python -m pytest -q`. The tests cover the formulas, METAR decoding, crosswinds, data shaping, alerts, backfill resume, the rate limiter, UDP filtering, and settings checks/saving/reset.
+- Run `python -m pytest -q`. `tests/test_security.py` covers visitor mode, sign-in, the cross-site and rate limits, and the safety headers. The other tests cover the formulas, METAR decoding, crosswinds, data shaping, alerts, backfill resume, the rate limiter, UDP filtering, and settings checks/saving/reset.
 - To check the pages: run with no token (demo mode), open all three pages (Home, Aviation, Settings), and look at the browser console for errors. `DEMO_WEATHER=storm` shows rain, gusts and lightning.
 - When you add a formula or fix a bug, add a test for it in `tests/test_core.py`.
 
@@ -440,8 +492,9 @@ Open ⚙ Settings, go to "Alerts", change the number, and save.
 
 - **Lightning has no direction.** The Tempest sensor reports distance only, so the map draws rings, not dots.
 - **The GHCR image must stay public.** The Unraid template pulls `ghcr.io/zeke13z/weather-dash` without logging in. If the package is ever made private, run `docker login ghcr.io` on the server first.
-- **No login on the website.** It's meant for the home network only. The Settings page can be password-protected with `SETTINGS_PASSWORD`, but the rest is open. Don't expose it to the internet without a login in front of it (for example, Tailscale or a reverse proxy with authentication).
-- **Self-update trusts GitHub `main`.** Whatever is merged to `main` runs on the server at the next restart. Only merge reviewed code. The update button is protected by `SETTINGS_PASSWORD` when one is set; checking is open. A planned restart (the buttons, the Unraid Docker page, `docker restart`) marks the running version good; only a start that never shut down cleanly counts as a crash.
+- **Visitors can read everything on the three dashboard pages,** including history and the map at your station's (Tempest-obfuscated) location. Only Settings and the actions in [6.1](#61-visitors-and-sign-in) are locked.
+- **No HTTPS in the app itself.** Put a tunnel or proxy that adds HTTPS in front before sharing it outside the home ([7.1](#71-before-putting-it-on-the-internet)).
+- **Self-update trusts GitHub `main`.** Whatever is merged to `main` runs on the server at the next restart. Only merge reviewed code. Checking and installing updates are owner only. A planned restart (the buttons, the Unraid Docker page, `docker restart`) marks the running version good; only a start that never shut down cleanly counts as a crash.
 - **Added stations' history starts when they're added.** Their readings are saved from then on (in `peers/<number>.db`), but Tempest won't share their past. Their forecast is Open-Meteo's, not Tempest's, because Tempest only shares forecasts with a station's owner. Pressure is shown as altimeter setting so stations at different heights compare fairly.
 - **Time zones.** Pages use the browser's time zone, which is fine at home. Viewing from another time zone shifts the labels.
 
@@ -453,6 +506,9 @@ Ideas that fit this project. Agents: add new ones here, and suggest them to the 
 
 | Idea | What it gives | Effort |
 |---|---|---|
+| **Easy link with HTTPS** (proposed) | A Cloudflare Tunnel (free) to a short name on the owner's domain, with HTTPS. The app is ready for it ([7.1](#71-before-putting-it-on-the-internet)). | Small |
+| **Visitor page choices** (proposed) | Settings switches for what visitors see: hide Aviation or Compare, hide the map, or a simpler "visitor" home page. | Small |
+| Sign-in alerts | A note on the Settings page (or a notification) after repeated wrong passwords, with the addresses. | Small |
 | **Storm approach tracker** (proposed) | Uses the trend in Tempest's lightning distances to say "storm approaching at ~15 mph, about 20 min out" or "moving away." Uses only data we already have. | Small |
 | **Go/no-go card** (proposed) | Personal minimums (max crosswind, min ceiling, max density altitude) compared with each airport's METAR and TAF, shown as a green/yellow/red card. | Small–medium |
 | **Wall display / kiosk mode** (proposed) | A `/kiosk` page for a tablet or TV: big text, auto-cycling panels, dims at night. Good for the kitchen. | Medium |
@@ -473,6 +529,12 @@ Ideas that fit this project. Agents: add new ones here, and suggest them to the 
 ## 12. Change log
 
 Newest first. **Add an entry for every push to `main`** (see the rules below).
+
+### 2026-12-11 · Visitors and owner sign-in
+- **Visitor mode:** anyone with the link gets a read-only dashboard. Settings, updates, AI usage and every change are owner only, checked on the server. See [6.1](#61-visitors-and-sign-in).
+- **Owner sign-in:** the home network counts as the owner ("Trust my home network"); elsewhere, sign in at `/signin` with an admin password set on the Settings page (hashed in `auth.json`). Replaces the old "settings password" box on the save bar.
+- **AI for visitors:** shown only when newer than 12 hours (a setting); a visitor never makes a new AI call. New owner button: **Make a new insight now**.
+- **Security review fixes:** cross-site change protection (JSON + same-origin), visitor rate limit and live-connection cap, password-guess limit, Content Security Policy and other safety headers, API docs turned off, station/device numbers and server errors hidden from visitors, DNS-rebinding check. New settings group **Visitors & sign-in**. Notes for a future tunnel: [7.1](#71-before-putting-it-on-the-internet).
 
 ### 2026-12-06 · Design notes
 - Added [DESIGN_NOTES.md](DESIGN_NOTES.md): the owner's preferences, why the code and deployment are shaped this way, and traps to avoid. Keep it current like this guide (rule 10).

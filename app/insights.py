@@ -31,6 +31,7 @@ from . import wx
 log = logging.getLogger("insights")
 
 MIN_GAP_S = 15 * 60  # fastest an early "something changed" refresh can happen
+MANUAL_GAP_S = 60  # the owner's "new insight now" button: at most once a minute
 RETRY_AFTER_ERROR_S = 10 * 60
 SETTLE_S = 10 * 60  # a changed picture must hold this long before it triggers an early refresh
 MAX_EARLY_PER_DAY = 8  # default cap on early refreshes (Settings: ai_early_max)
@@ -41,7 +42,7 @@ MODEL_LIST_TTL_S = 24 * 3600  # model lists are re-checked once a day (and from 
 # Built-in model lists, used only until the live list from the provider has been fetched
 # (or when it can't be). Agents: re-check these against the providers' model pages on every
 # update to this feature, and drop retired ones (see docs/PROJECT_GUIDE.md section 5.7).
-# Last checked 2026-12-06: Anthropic models overview; ai.google.dev/gemini-api/docs/models.
+# Last checked 2026-12-11: Anthropic models overview; ai.google.dev/gemini-api/docs/models.
 CLAUDE_MODELS = [
     ["claude-opus-5-5", "Claude Opus 5.5"],
     ["claude-sonnet-5-5", "Claude Sonnet 5.5"],
@@ -243,7 +244,7 @@ class QuotaError(InsightError):
 
 # Claude prices in US$ per million tokens (input, output), for the monthly budget.
 # Thinking counts as output. Unknown models use the highest price, to stay on the safe side.
-# Agents: re-check with the model lists (rule 8). Last checked 2026-12-06.
+# Agents: re-check with the model lists (rule 8). Last checked 2026-12-11.
 CLAUDE_PRICES = {
     "claude-fable-5-2": (8.0, 40.0), "claude-opus-5-5": (4.0, 20.0), "claude-sonnet-5-5": (2.0, 10.0),
     "claude-haiku-5-5": (0.10, 0.50),
@@ -951,6 +952,7 @@ class Insights:
         self._gen = 0  # bumped by invalidate(); a refresh started before that doesn't count as fresh
         self._new_sig: dict[str, tuple] = {}  # key -> (changed signature, first seen)
         self._early: dict[str, list[float]] = {}
+        self._manual: dict[str, float] = {}
         # provider -> {"models": [[id, label]], "checked": ts, "error": str, "source": "live"|"built-in"}
         self.models: dict[str, dict] = {}
         self.usage = Usage(svc.db, lambda: svc.station.timezone)
@@ -1181,6 +1183,31 @@ class Insights:
             self.svc.tasks.append(asyncio.create_task(self._kicked(key)))
             self._busy.add(key)  # so the response that kicked it already says "busy"
 
+    def refresh_now(self, key: str) -> None:
+        """The owner asked for a new insight right now (Settings button). Skips the schedule,
+        but never the limits. Raises ValueError with a readable reason when it can't."""
+        s = self.svc.s
+        if not s.ai_show:
+            raise ValueError("The AI forecaster is turned off")
+        if not self.plan():
+            raise ValueError("Add a Claude or Gemini API key first")
+        if key != "home" and not s.ai_peers:
+            raise ValueError("Insights for added stations are turned off")
+        if not self.allowed():
+            raise ValueError("Paused: " + "; ".join(r for r in (self.limit_reason(p) for p in self.plan()) if r))
+        if key in self._busy:
+            return
+        inp = self._inputs(key)
+        if not inp or not inp["cur"]:
+            raise ValueError("The station has no readings yet")
+        last = self._manual.get(key, 0)
+        if time.time() - last < MANUAL_GAP_S:
+            raise ValueError("A new insight was asked for less than a minute ago")
+        self._manual[key] = time.time()
+        self.svc.tasks = [t for t in self.svc.tasks if not t.done()]
+        self.svc.tasks.append(asyncio.create_task(self._kicked(key)))
+        self._busy.add(key)
+
     async def _kicked(self, key: str) -> None:
         self._busy.discard(key)
         await self.refresh(key)
@@ -1260,6 +1287,18 @@ class Insights:
             await self.check_models()
         if not self.svc.s.ai_viewers_only and self.due("home"):
             await self.refresh("home")
+
+
+def for_visitor(st: dict, max_hours: float, now: Optional[float] = None) -> dict:
+    """What a visitor (not the owner) sees: a working insight newer than max_hours, without the
+    bookkeeping (errors, limits, busy), or nothing at all ("off" hides the card)."""
+    now = now or time.time()
+    ts = st.get("ts")
+    if max_hours <= 0 or st.get("status") != "ok" or not st.get("text") or not isinstance(ts, (int, float)) \
+            or now - ts > max_hours * 3600:
+        return {"status": "off"}
+    keep = ("status", "text", "today", "next_3_days", "notes", "history", "provider", "model", "ts")
+    return {k: st[k] for k in keep if k in st}
 
 
 def public(st: dict) -> dict:
