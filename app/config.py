@@ -183,8 +183,14 @@ class Settings:
     alert_gust_kt: float = field(default_factory=lambda: _float("ALERT_GUST_KT", 30))
     alert_sustained_kt: float = field(default_factory=lambda: _float("ALERT_SUSTAINED_KT", 20))
 
-    # Optional password for saving changes on the Settings page (blank = no password).
+    # Owner (admin) sign-in. Visitors get a read-only dashboard; only the owner can open
+    # Settings, change anything or ask the AI for a new insight. SETTINGS_PASSWORD is the
+    # starting admin password (one typed on the Settings page wins over it).
     settings_password: str = field(default_factory=lambda: _env("SETTINGS_PASSWORD"))
+    trust_home_network: bool = field(default_factory=lambda: _bool("TRUST_HOME_NETWORK", True))
+    admin_session_days: int = field(default_factory=lambda: min(365, max(1, _int("ADMIN_SESSION_DAYS", 30))))
+    visitor_ai_hours: int = field(default_factory=lambda: min(72, max(0, _int("VISITOR_AI_HOURS", 12))))
+    visitor_requests_per_min: int = field(default_factory=lambda: min(2000, max(30, _int("VISITOR_REQUESTS_PER_MIN", 240))))
 
     db_path: str = field(default_factory=lambda: _env("DB_PATH", "data/weather.db"))
     port: int = field(default_factory=lambda: _int("PORT", 8080))

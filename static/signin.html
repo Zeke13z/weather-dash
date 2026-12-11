@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Sign in</title>
+  <link rel="icon" href="/static/icon.svg">
+  <link rel="stylesheet" href="/static/css/app.css">
+  <script>
+    try { const p = localStorage.getItem("wd-theme") || "auto"; const h = new Date().getHours();
+      document.documentElement.dataset.theme = p === "auto" ? (h >= 7 && h < 18 ? "light" : "dark") : p; } catch (e) {}
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="24" cy="24" r="11" fill="#f6b21a"/><path d="M18 50h30a10 10 0 0 0 1-19.9A14 14 0 0 0 22 26.5 11.5 11.5 0 0 0 18 50z" fill="#e8edf5" stroke="#b9c3d3"/></svg>
+      <span>Weather</span>
+    </div>
+    <nav class="nav"><a href="/">Home</a><a href="/aviation">Aviation</a><a href="/compare">Compare</a></nav>
+    <div class="spacer"></div>
+  </header>
+  <main>
+    <div class="card signin-card">
+      <h2 style="margin:0">Owner sign-in</h2>
+      <p class="small muted" id="signin-note">Settings are only for the dashboard's owner. Everyone else can use the dashboard as it is.</p>
+      <form id="signin">
+        <input class="in" type="password" id="password" placeholder="Admin password" autocomplete="current-password" maxlength="200" required>
+        <button type="submit" class="btn primary">Sign in</button>
+        <div class="small warn-text" id="signin-msg" role="alert"></div>
+      </form>
+    </div>
+  </main>
+  <script type="module" src="/static/js/signin.js"></script>
+</body>
+</html>

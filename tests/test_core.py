@@ -726,9 +726,15 @@ def test_ai_only_while_someone_is_looking(tmp_path, monkeypatch):
     monkeypatch.setattr(svc.insights, "kick", lambda key: kicked.append(key))
     from fastapi.routing import APIRoute
     route = next(r for r in main.app.routes if isinstance(r, APIRoute) and r.path == "/api/insight")
-    asyncio.run(route.endpoint(station="home", view=False))
+    from types import SimpleNamespace
+    owner = SimpleNamespace(state=SimpleNamespace(admin=True))
+    visitor = SimpleNamespace(state=SimpleNamespace(admin=False))
+    asyncio.run(route.endpoint(owner, station="home", view=False))
     assert kicked == []
-    asyncio.run(route.endpoint(station="home", view=True))
+    asyncio.run(route.endpoint(owner, station="home", view=True))
+    assert kicked == ["home"]
+    # A visitor's page view never starts an AI call
+    asyncio.run(route.endpoint(visitor, station="home", view=True))
     assert kicked == ["home"]
 
 

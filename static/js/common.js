@@ -9,6 +9,13 @@ export async function api(path) {
   return r.json();
 }
 
+// ---------- owner or visitor ----------
+// Visitors (anyone not on the home network and not signed in) get a read-only dashboard:
+// the server refuses their changes; this just hides the Settings links they can't use.
+export const ME = fetch("/api/me", { cache: "no-store" }).then((r) => (r.ok ? r.json() : { admin: false }))
+  .catch(() => ({ admin: false }));
+ME.then((me) => document.documentElement.classList.toggle("visitor", !me.admin));
+
 // ---------- units ----------
 // The server always sends US aviation units (°F, kt, inHg, in, SM, ft). These helpers
 // convert them to the units picked on the Settings page, so every station looks the same.

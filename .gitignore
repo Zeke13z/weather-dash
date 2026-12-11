@@ -17,3 +17,6 @@ __pycache__/
 # Settings-page saves (AI keys live in secrets.json)
 secrets.json
 settings.json
+
+# Admin password hash and sign-in key
+auth.json

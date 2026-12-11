@@ -28,6 +28,16 @@ from .peers import MAX_PEERS, clean_entry
 #   type: text | int | float | bool | cities | airports | stations | choice | ident | model | secret
 #   live: True = applies immediately; False = needs a container restart
 FIELDS: list[dict[str, Any]] = [
+    {"key": "trust_home_network", "label": "Trust my home network", "group": "Visitors & sign-in", "type": "bool", "live": True,
+     "help": "On: anyone using the dashboard from your home Wi-Fi counts as the owner, with no password. Everyone else (a shared link, a tunnel) is a visitor and sees a read-only dashboard. Off: the owner must sign in with the admin password everywhere. Set a password before turning this off."},
+    {"key": "admin_session_days", "label": "Stay signed in (days)", "group": "Visitors & sign-in", "type": "int",
+     "min": 1, "max": 365, "live": True, "help": "After signing in with the admin password, a browser stays signed in this long."},
+    {"key": "visitor_ai_hours", "label": "Visitors see insights up to (hours old)", "group": "Visitors & sign-in", "type": "int",
+     "min": 0, "max": 72, "live": True,
+     "help": "Visitors see the forecaster's take only while it's newer than this; older, the card is hidden. Visitors never cause a new AI call. 0 = never show it to visitors."},
+    {"key": "visitor_requests_per_min", "label": "Visitor request limit (per minute)", "group": "Visitors & sign-in", "type": "int",
+     "min": 30, "max": 2000, "live": True,
+     "help": "Most data requests one visitor's address may make per minute. A normal page uses well under 100. Stops one visitor from slowing the dashboard for everyone. Doesn't apply to you."},
     {"key": "home_name", "label": "Station name", "group": "Places", "type": "text", "live": True,
      "help": "Shown in the header. Leave as 'Home' to use the name from your Tempest account."},
     {"key": "cities", "label": "Other places", "group": "Places", "type": "cities", "live": True,

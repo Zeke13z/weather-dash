@@ -403,3 +403,10 @@ table.cmp td.hi { background: color-mix(in srgb, var(--good) 14%, transparent); 
 .ai-outlook p { margin: 3px 0 0; font-size: 14.5px; line-height: 1.5; }
 .prof-note { margin: 10px 0 0; padding-top: 8px; font-size: 12.5px; line-height: 1.45; color: var(--text-secondary);
   border-top: 1px dashed color-mix(in srgb, var(--text-secondary) 25%, transparent); }
+
+/* Visitors: no Settings links (the server refuses visitors anyway). */
+.visitor a[href^="/settings"] { display: none !important; }
+.signin-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0 4px; }
+.signin-row .in { min-width: 0; flex: 1 1 160px; }
+.signin-card { max-width: 420px; margin: 48px auto; }
+.signin-card form { display: grid; gap: 10px; margin-top: 12px; }

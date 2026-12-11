@@ -392,7 +392,7 @@ function renderFooter(status) {
   const st = status || {};
   const src = st.demo ? "Demo (simulated station)"
     : PEER ? `Tempest station ${S.station?.station_id ?? ""} (added station) · live via WebSocket · Forecast: Open-Meteo at its location`
-    : `Tempest station ${st.station?.station_id ?? ""} · live via ${st.websocket === "connected" ? "WebSocket" : st.udp === "receiving" ? "LAN UDP" : "REST polling"}`;
+    : `Tempest station${st.station?.station_id ? ` ${st.station.station_id}` : ""} · live via ${st.websocket === "connected" ? "WebSocket" : st.udp === "receiving" ? "LAN UDP" : "REST polling"}`;
   $("#footer").innerHTML = PEER
     ? `${esc(src)} · ${(S.peer?.history_rows || 0).toLocaleString()} observations stored for this station`
     : `${esc(src)} · REST ${st.rest_calls_last_min ?? 0}/${st.rest_budget_per_min ?? 90} calls this minute · ${(st.history_rows || 0).toLocaleString()} observations stored · Forecast: Tempest + Open-Meteo · Aviation: aviationweather.gov · Alerts: NWS`;

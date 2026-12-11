@@ -8,13 +8,14 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 
-import hmac
+import json
+from urllib.parse import urlsplit
 
-from fastapi import Body, FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import updates, wx
+from . import security, updates, wx
 from .config import settings
 from .service import Service
 
@@ -25,6 +26,10 @@ for _name in ("httpx", "httpcore", "httpx2", "websockets"):
 STATIC = Path(__file__).resolve().parent.parent / "static"
 
 svc = Service(settings)
+auth = security.Auth(settings, settings.db_path)
+visitor_limit = security.VisitorLimiter()
+login_throttle = security.LoginThrottle()
+stream_slots = security.StreamSlots()
 
 
 @asynccontextmanager
@@ -37,15 +42,65 @@ async def lifespan(app: FastAPI):
     await svc.stop()
 
 
-app = FastAPI(title="Weather Dash", lifespan=lifespan)
+# No /docs, /redoc or /openapi.json: a public site shouldn't hand out a map of its API.
+app = FastAPI(title="Weather Dash", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+PAGES = ("/", "/aviation", "/compare", "/settings", "/signin")
+CSP = security.content_security_policy(STATIC)
+SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
+
+
+def _cross_site(request: Request) -> "tuple[int, str] | None":
+    """Changes must come from this dashboard's own pages, as JSON. That stops other websites
+    (open in the same browser) from changing settings or restarting the server."""
+    if not request.headers.get("content-type", "").lower().startswith("application/json"):
+        return 415, "Send JSON"
+    if request.headers.get("sec-fetch-site", "same-origin") not in ("same-origin", "none"):
+        return 403, "Changes must come from the dashboard's own pages"
+    origin = request.headers.get("origin")
+    if origin is not None and urlsplit(origin).netloc.lower() != request.headers.get("host", "").lower():
+        return 403, "Changes must come from the dashboard's own pages"
+    return None
+
+
+def is_admin(request: Request) -> bool:
+    got = getattr(request.state, "admin", None)
+    return auth.is_admin(request) if got is None else got
+
+
+def admin_only(request: Request) -> None:
+    if not is_admin(request):
+        raise HTTPException(status_code=403, detail="Only the dashboard's owner can do that. Sign in at /signin.")
+
+
+ADMIN = [Depends(admin_only)]
 
 
 @app.middleware("http")
-async def no_cache_html(request: Request, call_next):
+async def guard(request: Request, call_next):
+    """Owner or visitor, cross-site checks, visitor rate limit, and safety headers."""
+    path = request.url.path
+    request.state.admin = auth.is_admin(request)
+    if path.startswith("/api/") and request.method not in SAFE_METHODS:
+        bad = _cross_site(request)
+        if bad:
+            return JSONResponse({"detail": bad[1]}, status_code=bad[0])
+    if not request.state.admin and path.startswith("/api/") and path != "/api/stream":
+        if not visitor_limit.allow(security.client_key(request), settings.visitor_requests_per_min):
+            return JSONResponse({"detail": "Too many requests. Try again in a minute."}, status_code=429,
+                                headers={"Retry-After": "30"})
     resp = await call_next(request)
-    if request.url.path.startswith("/api/") or request.url.path in ("/", "/aviation", "/compare", "/settings"):
-        resp.headers["Cache-Control"] = "no-store"
+    h = resp.headers
+    if path.startswith("/api/") or path in PAGES:
+        h["Cache-Control"] = "no-store"
+    h.setdefault("X-Content-Type-Options", "nosniff")
+    h.setdefault("Referrer-Policy", "same-origin")
+    h.setdefault("X-Frame-Options", "DENY")
+    h.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+    h.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
+    if h.get("content-type", "").startswith("text/html"):
+        h["Content-Security-Policy"] = CSP
     return resp
 
 
@@ -65,15 +120,90 @@ async def compare_page():
 
 
 @app.get("/settings")
-async def settings_page():
-    return FileResponse(STATIC / "settings.html")
+async def settings_page(request: Request):
+    """Visitors get the sign-in page instead: Settings is the owner's only."""
+    return FileResponse(STATIC / ("settings.html" if is_admin(request) else "signin.html"))
 
 
-@app.get("/api/settings")
+@app.get("/signin")
+async def signin_page(request: Request):
+    if is_admin(request):
+        return RedirectResponse("/settings", status_code=303)
+    return FileResponse(STATIC / "signin.html")
+
+
+# ---- signing in ---------------------------------------------------------------------------
+
+def _me(request: Request) -> dict:
+    return {"admin": is_admin(request), "how": auth.how(request), "password_set": auth.password_set(),
+            "password_source": auth.source(), "trust_home_network": settings.trust_home_network}
+
+
+def _sign_in(response: Response, request: Request) -> None:
+    value, max_age = auth.make_cookie()
+    response.set_cookie(security.COOKIE, value, max_age=max_age, httponly=True, samesite="lax",
+                        secure=security.is_https(request), path="/")
+
+
+@app.get("/api/me")
+async def me(request: Request):
+    """Is this browser the owner (and why), or a visitor?"""
+    return _me(request)
+
+
+@app.post("/api/auth/login")
+async def login(request: Request, response: Response, body: dict = Body(...)):
+    key = security.client_key(request)
+    if login_throttle.blocked(key):
+        raise HTTPException(status_code=429, detail="Too many wrong passwords. Wait 15 minutes and try again.")
+    if not auth.password_set():
+        raise HTTPException(status_code=400, detail="No admin password is set yet. Set one on the Settings page "
+                                                    "from a device on your home network.")
+    pw = body.get("password") if isinstance(body, dict) else None
+    if not auth.check(pw):
+        login_throttle.failed(key)
+        logging.getLogger("security").warning("Wrong admin password from %s", key)
+        raise HTTPException(status_code=401, detail="Wrong password")
+    login_throttle.succeeded(key)
+    _sign_in(response, request)
+    request.state.admin = True
+    return {**_me(request), "admin": True, "how": "password"}
+
+
+@app.post("/api/auth/logout")
+async def logout(request: Request, response: Response):
+    response.delete_cookie(security.COOKIE, path="/")
+    request.state.admin = settings.trust_home_network and security.from_home(request)
+    return {**_me(request), "how": "home" if request.state.admin else None}
+
+
+@app.post("/api/auth/password", dependencies=ADMIN)
+async def set_password(request: Request, response: Response, body: dict = Body(...)):
+    """Set or change the admin password ({"password": "..."}), or remove it ({"password": null})."""
+    pw = body.get("password") if isinstance(body, dict) else None
+    if pw is None:
+        if not settings.trust_home_network and not settings.settings_password:
+            raise HTTPException(status_code=400, detail="Turn \"Trust my home network\" back on first, "
+                                                        "or nobody could sign in.")
+        auth.set_password(None)
+    else:
+        try:
+            auth.set_password(security.validate_password(pw))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+    # A new password signs out every other browser; keep this one signed in.
+    if auth.password_set():
+        _sign_in(response, request)
+    else:
+        response.delete_cookie(security.COOKIE, path="/")
+    return _me(request)
+
+
+@app.get("/api/settings", dependencies=ADMIN)
 async def get_settings():
     return {
         "fields": svc.settings_store.view(),
-        "password_required": bool(settings.settings_password),
+        "password_required": False,
         "info": {
             "token_set": bool(settings.tempest_token), "demo": settings.is_demo,
             "station": svc.station.as_dict(), "timezone": settings.timezone,
@@ -82,26 +212,27 @@ async def get_settings():
     }
 
 
-def _check_password(request: Request) -> None:
-    if settings.settings_password:
-        given = request.headers.get("X-Settings-Password", "")
-        if not hmac.compare_digest(given.encode(), settings.settings_password.encode()):
-            raise HTTPException(status_code=401, detail="Wrong settings password")
-
-
-@app.put("/api/settings")
-async def put_settings(request: Request, changes: dict = Body(...)):
-    _check_password(request)
+@app.put("/api/settings", dependencies=ADMIN)
+async def put_settings(request: Request, response: Response, changes: dict = Body(...)):
+    if "trust_home_network" in changes:
+        turning_off = changes["trust_home_network"] is False or (
+            changes["trust_home_network"] is None and not svc.settings_store.defaults["trust_home_network"])
+        if turning_off and not auth.password_set():
+            raise HTTPException(status_code=400, detail="Set an admin password first (Visitors & sign-in), "
+                                                        "or nobody could open Settings.")
     try:
         changed, restart = svc.settings_store.update(changes)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     if changed:
         svc.apply_settings(changed)
+    if "trust_home_network" in changed and not settings.trust_home_network and auth.password_set() \
+            and not auth.valid_cookie(request.cookies.get(security.COOKIE)):
+        _sign_in(response, request)  # you were in because of the home network: stay signed in
     return {"changed": sorted(changed), "restart_needed": restart, "fields": svc.settings_store.view()}
 
 
-@app.get("/api/geocode")
+@app.get("/api/geocode", dependencies=ADMIN)
 async def geocode(q: str = Query(..., min_length=2, max_length=80)):
     """City search for the Settings page (Open-Meteo geocoding, no key)."""
     try:
@@ -111,7 +242,7 @@ async def geocode(q: str = Query(..., min_length=2, max_length=80)):
         raise HTTPException(status_code=502, detail="City search is unavailable right now") from None
 
 
-@app.get("/api/tempest-station")
+@app.get("/api/tempest-station", dependencies=ADMIN)
 async def tempest_station(q: str = Query(..., min_length=1, max_length=200)):
     """Look up a public Tempest station by number or tempestwx.com link (Settings page)."""
     from .peers import parse_station_ref
@@ -133,16 +264,17 @@ async def station_metar(station: str = Query("home", max_length=20), window: int
 
 
 @app.get("/api/compare")
-async def compare():
-    return svc.compare()
+async def compare(request: Request):
+    out = svc.compare()
+    return out if is_admin(request) else security.scrub_compare(out, svc.station.station_id)
 
 
-@app.get("/api/update")
+@app.get("/api/update", dependencies=ADMIN)
 async def update_info():
     return updates.running()
 
 
-@app.post("/api/update/check")
+@app.post("/api/update/check", dependencies=ADMIN)
 async def update_check():
     try:
         return await updates.check(svc.client)
@@ -151,13 +283,10 @@ async def update_check():
         raise HTTPException(status_code=502, detail="Couldn't reach GitHub to check for updates") from None
 
 
-@app.post("/api/update/apply")
+@app.post("/api/update/apply", dependencies=ADMIN)
 async def update_apply(request: Request, body: dict = Body(...)):
-    """Restart the container so the launcher installs the newest version.
-    The JSON body is required so another web page can't trigger it with a plain form/no-cors post."""
-    if not request.headers.get("content-type", "").startswith("application/json"):
-        raise HTTPException(status_code=415, detail="Send JSON")
-    _check_password(request)
+    """Restart the container so the launcher installs the newest version (owner only; JSON from
+    this site only, see guard())."""
     info = updates.running()
     if not (info["managed"] and info["in_docker"]):
         raise HTTPException(status_code=400, detail="This copy isn't running in the self-updating container. "
@@ -170,8 +299,9 @@ async def update_apply(request: Request, body: dict = Body(...)):
 
 
 @app.get("/api/status")
-async def status():
-    return svc.status()
+async def status(request: Request):
+    st = svc.status()
+    return st if is_admin(request) else security.scrub_status(st)
 
 
 class _Pick:
@@ -192,7 +322,7 @@ STATION_Q = Query("home", max_length=20)
 
 
 @app.get("/api/bootstrap")
-async def bootstrap(station: str = STATION_Q):
+async def bootstrap(request: Request, station: str = STATION_Q):
     """Everything a page needs on first load, in one request. ?station=<number> shows an added station."""
     pick = _Pick(station)
     out = {
@@ -207,21 +337,41 @@ async def bootstrap(station: str = STATION_Q):
         v = svc.station_view(pick.peer)
         out.update({"view": pick.key, "station": v["station"], "current": v["current"], "rapid": None,
                     "forecast": v["forecast"], "peer": {k: v[k] for k in ("history_since", "history_rows", "feed")}})
+    if not is_admin(request):
+        out["status"] = security.scrub_status(out["status"])
+        if not pick.peer:
+            out["station"] = security.scrub_station(out["station"])
     return out
 
 
 @app.get("/api/insight")
-async def insight(station: str = STATION_Q, view: bool = False):
-    """The AI weather insight for a station (cached). view=true means someone is looking at it
-    (an open, visible home page): only then is a new one made when due."""
-    from .insights import public
+async def insight(request: Request, station: str = STATION_Q, view: bool = False):
+    """The AI weather insight for a station (cached). view=true means the owner is looking at it
+    (an open, visible home page): only then is a new one made when due. Visitors never cause an
+    AI call, and only see an insight newer than "Visitors see insights up to (hours)"."""
+    from .insights import for_visitor, public
     pick = _Pick(station)
+    if not is_admin(request):
+        return {"station": pick.key, **for_visitor(public(svc.insights.state(pick.key)), settings.visitor_ai_hours)}
     if view:
         svc.insights.kick(pick.key)
     return {"station": pick.key, **public(svc.insights.state(pick.key))}
 
 
-@app.get("/api/ai-models")
+@app.post("/api/insight/refresh", dependencies=ADMIN)
+async def insight_refresh(body: dict = Body(...)):
+    """The owner's "Make a new insight now" button (Settings > AI insight). Limits still apply."""
+    from .insights import public
+    station = body.get("station", "home") if isinstance(body, dict) else "home"
+    pick = _Pick(str(station)[:20])
+    try:
+        svc.insights.refresh_now(pick.key)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    return {"station": pick.key, **public(svc.insights.state(pick.key))}
+
+
+@app.get("/api/ai-models", dependencies=ADMIN)
 async def ai_models(refresh: bool = False):
     """Claude and Gemini models the saved keys can use (live from each provider, cached a day).
     refresh=true re-checks now (at most once a minute)."""
@@ -230,7 +380,7 @@ async def ai_models(refresh: bool = False):
     return svc.insights.model_lists()
 
 
-@app.get("/api/ai-usage")
+@app.get("/api/ai-usage", dependencies=ADMIN)
 async def ai_usage():
     """AI insights used today / this month per provider, the limits, and any pause (quota used up)."""
     return {**svc.insights.usage.summary(),
@@ -396,6 +546,10 @@ async def strikes(hours: float = Query(3, gt=0, le=72), station: str = STATION_Q
 @app.get("/api/stream")
 async def stream(request: Request):
     """Server-Sent Events: current, wind (3 s), strike, forecast, alerts, places, airports."""
+    admin = is_admin(request)
+    key = security.client_key(request)
+    if not admin and not stream_slots.take(key):
+        raise HTTPException(status_code=429, detail="Too many open dashboards from here")
     q = svc.subscribe()
 
     async def gen():
@@ -406,14 +560,31 @@ async def stream(request: Request):
                     break
                 try:
                     event, payload = await asyncio.wait_for(q.get(), timeout=20)
+                    if not admin:
+                        payload = _visitor_event(event, payload)
                     yield f"event: {event}\ndata: {payload}\n\n"
                 except asyncio.TimeoutError:
                     yield ": keepalive\n\n"
         finally:
             svc.unsubscribe(q)
+            if not admin:
+                stream_slots.give_back(key)
 
     return StreamingResponse(gen(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
+def _visitor_event(event: str, payload: str) -> str:
+    """The live feed, as a visitor may see it."""
+    if event == "insight":
+        from .insights import for_visitor
+        d = json.loads(payload)
+        if d.get("station") == "*":
+            return payload
+        return json.dumps({"station": d.get("station"), **for_visitor(d, settings.visitor_ai_hours)}, default=str)
+    if event == "compare":
+        return json.dumps(security.scrub_compare(json.loads(payload), svc.station.station_id), default=str)
+    return payload
 
 
 @app.get("/healthz")
